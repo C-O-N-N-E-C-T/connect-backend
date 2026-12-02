@@ -1,11 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   anonClient,
   createSessionUser,
+  insertObservationRow,
+  insertVictimRow,
   newCleanup,
   runCleanup,
   serviceClient,
   userClient,
+  victimRow,
   type SessionUser,
 } from './helpers.js';
 
@@ -30,6 +34,7 @@ const admin = serviceClient();
 const DENIED_FOR_ANON = [
   'victim_records',
   'rescuer_observations',
+  'field_notes',
   'audit_logs',
   'user_profiles',
   'user_devices',
@@ -43,16 +48,15 @@ beforeAll(async () => {
   userB = await createSessionUser(app, cleanup, 'rescuer', 'rls-b');
 
   // Tablolar boş olduğu için "0 satır" görülmesin: her korunan tabloda en az bir satır olsun.
-  const victim = await admin.from('victim_records').insert({ payload: { osp68: 'rls' } }).select('id').single();
-  if (victim.error || !victim.data) throw new Error(`victim insert failed: ${victim.error?.message}`);
-  cleanup.victimIds.add(victim.data.id as string);
-  const observation = await admin
-    .from('rescuer_observations')
-    .insert({ payload: { osp68: 'rls' } })
-    .select('id')
-    .single();
-  if (observation.error || !observation.data) throw new Error(`observation insert failed: ${observation.error?.message}`);
-  cleanup.observationIds.add(observation.data.id as string);
+  const victim = await insertVictimRow(admin, cleanup, { coordinator_override: { osp68: 'rls' } });
+  await insertObservationRow(admin, victim.session_id);
+  const note = await admin.from('field_notes').insert({
+    id: randomUUID(),
+    session_id: victim.session_id,
+    note_text: 'OSP-97 rls note',
+    created_at: new Date().toISOString(),
+  });
+  if (note.error) throw new Error(`field note insert failed: ${note.error.message}`);
 });
 
 afterAll(async () => {
@@ -68,7 +72,7 @@ describe('AC-28 / OSP-63: anon client (anon key only) can read nothing', () => {
 });
 
 describe('AC-28 / OSP-63: authenticated client (real user JWT) bypassing the backend', () => {
-  it.each(['victim_records', 'rescuer_observations'] as const)(
+  it.each(['victim_records', 'rescuer_observations', 'field_notes'] as const)(
     'AC-28: authenticated SELECT %s -> permission denied (42501)',
     async (table) => {
       const { data, error } = await userClient(userA.accessToken).from(table).select('*').limit(1);
@@ -114,8 +118,16 @@ describe('AC-28 / OSP-63: authenticated client (real user JWT) bypassing the bac
     expect(escalate.error?.code).toBe('42501');
     const device = await client.from('user_devices').update({ is_device_revoked: false }).eq('user_id', userA.id);
     expect(device.error?.code).toBe('42501');
-    const victim = await client.from('victim_records').insert({ payload: { forged: true } });
+    // Gerçek sütunlarla (aksi halde PostgREST yetki yerine PGRST204 "bilinmeyen sütun" döner).
+    const victim = await client.from('victim_records').insert(victimRow());
     expect(victim.error?.code).toBe('42501');
+    const note = await client.from('field_notes').insert({
+      id: randomUUID(),
+      session_id: 1,
+      note_text: 'forged',
+      created_at: new Date().toISOString(),
+    });
+    expect(note.error?.code).toBe('42501');
 
     const { data } = await admin.from('user_profiles').select('role').eq('id', userA.id).single();
     expect(data?.role).toBe('coordinator');
@@ -136,5 +148,26 @@ describe('AC-28 / OSP-63: authenticated client (real user JWT) bypassing the bac
     expect(otherProfile.data).toEqual([{ id: userB.id }]);
     const otherDevices = await userClient(userB.accessToken).from('user_devices').select('device_id');
     expect(otherDevices.data).toEqual([{ device_id: userB.deviceId }]);
+  });
+});
+
+describe('OSP-97: sync / read RPCs are backend-only', () => {
+  const calls = [
+    ['sync_batch_audited', {
+      p_actor_user_id: '00000000-0000-4000-8000-000000000000',
+      p_actor_role: 'rescuer',
+      p_device_id: null,
+      p_observations: [],
+      p_field_notes: [],
+    }],
+    ['list_victims', { p_limit: 1 }],
+    ['get_victim_detail', { p_victim_id: '00000000-0000-4000-8000-000000000000' }],
+  ] as const;
+
+  it.each(calls)('anon and authenticated cannot call %s (42501)', async (fn, args) => {
+    const anon = await anonClient().rpc(fn, args);
+    expect(anon.error?.code).toBe('42501');
+    const user = await userClient(userB.accessToken).rpc(fn, args);
+    expect(user.error?.code).toBe('42501');
   });
 });

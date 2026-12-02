@@ -1,5 +1,5 @@
 import type { NextFunction, Request, RequestHandler, Response, Router } from 'express';
-import type { ZodType } from 'zod';
+import type { ZodTypeAny, z } from 'zod';
 import { unauthenticatedError } from '../middleware/auth.js';
 import { requireRole } from '../middleware/require-role.js';
 import { requireVictimAudit } from '../middleware/victim-audit-enforcer.js';
@@ -9,13 +9,16 @@ import {
   victimIdParamSchema,
   victimOverrideBodySchema,
 } from '../schemas/business.js';
+import { mergeSyncResults, prepareSyncBatch } from '../services/sync-batch.js';
 import { victimAudit, type VictimAudit } from '../services/victim-audit.js';
 import type { VictimStore } from '../services/victim-store.js';
 import { AppError } from '../types/errors.js';
 import type { AuthContext } from '../types/express.js';
 
 /**
- * OSP-62: RBAC matrisini taşıyan STUB iş uçları (yollar /api/v1'e görelidir).
+ * OSP-62: RBAC matrisini taşıyan iş uçları (yollar /api/v1'e görelidir). OSP-97 ile /sync ve
+ * /victims gerçek tablolara (victim_records, rescuer_observations, field_notes) bağlandı;
+ * /assignments hâlâ STUB'dır.
  *
  * | Uç                             | rescuer | coordinator | administrator |
  * |--------------------------------|---------|-------------|---------------|
@@ -33,7 +36,7 @@ import type { AuthContext } from '../types/express.js';
 
 const invalidIdError = () =>
   new AppError(400, 'VALIDATION_ERROR', 'The record id must be a valid UUID.');
-// Zod ayrıntıları gönderilmez: istemciye sabit, kısa bir mesaj yeterli (stub).
+// Zod ayrıntıları gönderilmez: istemciye sabit, kısa bir mesaj yeterli.
 const invalidPayloadError = () =>
   new AppError(400, 'VALIDATION_ERROR', 'The request body failed validation.');
 const victimNotFoundError = () =>
@@ -49,10 +52,11 @@ const noStore: RequestHandler = (_req: Request, res: Response, next: NextFunctio
 };
 
 /** Gövdeyi şemaya göre doğrular; geçersizse 400 VALIDATION_ERROR fırlatır. */
-function parseBody<T>(schema: ZodType<T>, body: unknown): T {
+// Dönüş tipi şemanın ÇIKTI tipidir (ör. `.default([])` sonrası alan zorunlu).
+function parseBody<S extends ZodTypeAny>(schema: S, body: unknown): z.output<S> {
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw invalidPayloadError();
-  return parsed.data;
+  return parsed.data as z.output<S>;
 }
 
 /** `:id` parametresini UUID olarak doğrular (geçersiz değer DB'ye hiç gönderilmez). */
@@ -82,13 +86,21 @@ export function registerBusinessRoutes(
   router.use(['/sync', '/victims'], requireVictimAudit);
 
   // Express 5: async handler'ın fırlattığı hata otomatik olarak errorHandler'a gider.
+  //
+  // OSP-97: gövde yapısal olarak geçersizse (yanlış tip, fazla öğe, bilinmeyen alan) tüm istek
+  // 400 olur ve hiçbir şey yazılmaz. Yapısal olarak geçerli ama tek tek çözülemeyen öğeler
+  // (ör. bozuk paket -> LEN) yalnızca o öğede `rejected` olur; diğerleri işlenir. Cevap 200 ve
+  // istekle aynı sırada öğe sonuçlarıdır:
+  //   { observations: [{status, reason?}], field_notes: [{status, reason?}] }
   router.post('/sync', requireRole('rescuer'), async (req: Request, res: Response) => {
     const auth = authOf(req);
     const body = parseBody(syncBodySchema, req.body);
-    // Gözlem + OBSERVATION_SYNC tek transaction'da; audit yazılamazsa gözlem de kaydedilmez.
-    const observation = await store.insertObservation(body.payload, auth);
+    const { input, preResults } = prepareSyncBatch(body, Date.now());
+    // Birleştirme + gözlemler + notlar + OBSERVATION_SYNC tek transaction'da; audit yazılamazsa
+    // hiçbir şey kaydedilmez. Tüm öğeler reddedilmiş olsa da çağrılır (özet audit satırı).
+    const stored = await store.syncBatch(input, auth);
     audit.recordedByStore(req);
-    res.status(201).json({ observation });
+    res.status(200).json(mergeSyncResults(preResults, stored));
   });
 
   router.get(

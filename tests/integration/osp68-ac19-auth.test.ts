@@ -8,15 +8,18 @@ import {
   bindSession,
   createSessionUser,
   decodePayload,
+  insertVictimRow,
   newCleanup,
   nextIp,
   nowSeconds,
+  randomSessionId,
   runCleanup,
   serviceClient,
   signHs256,
   uniqueEmail,
   type SessionUser,
 } from './helpers.js';
+import { packetB64 } from '../helpers/sos-packet.js';
 
 // =============================================================================================
 // OSP-68 / AC-19: kimlik doğrulama, rol matrisi ve iptal — GERÇEK uçtan uca ortam.
@@ -48,15 +51,21 @@ beforeAll(async () => {
   administrator = await createSessionUser(app, cleanup, 'administrator', 'ac19-admin');
 
   // GET /victims/:id ve override için gerçek bir kazazede kaydı (service_role ile).
-  const { data, error } = await admin
-    .from('victim_records')
-    .insert({ payload: { osp68: 'ac19', status: 'initial' } })
-    .select('id')
-    .single();
-  if (error || !data) throw new Error(`victim insert failed: ${error?.message}`);
-  victimId = data.id as string;
-  cleanup.victimIds.add(victimId);
+  victimId = (await insertVictimRow(admin, cleanup, { coordinator_override: { osp68: 'ac19', status: 'initial' } }))
+    .id;
 });
+
+/**
+ * OSP-97: geçerli /sync gövdesi. Her çağrı yeni bir session_id kullanır ve temizliğe kaydeder
+ * (401/403 alan istekler hiçbir şey yazmaz; kayıt zararsızdır).
+ */
+function syncBody(): Record<string, unknown> {
+  const sessionId = randomSessionId();
+  cleanup.sessionIds.add(sessionId);
+  return {
+    observations: [{ raw_payload: packetB64({ sessionId }), rssi: -70, observed_at: new Date().toISOString() }],
+  };
+}
 
 afterAll(async () => {
   await runCleanup(cleanup);
@@ -82,7 +91,7 @@ const ENDPOINTS: readonly Endpoint[] = [
   { method: 'post', path: '/api/v1/auth/session', body: { device_id: GHOST_DEVICE, device_name: 'x' } },
   { method: 'get', path: '/api/v1/auth/me' },
   { method: 'post', path: '/api/v1/auth/logout' },
-  { method: 'post', path: '/api/v1/sync', body: { payload: { a: 1 } } },
+  { method: 'post', path: '/api/v1/sync', body: { observations: [{ raw_payload: packetB64(), rssi: -70, observed_at: '2026-01-01T00:00:00Z' }] } },
   { method: 'get', path: '/api/v1/victims' },
   { method: 'get', path: `/api/v1/victims/${GHOST_ID}` },
   { method: 'patch', path: `/api/v1/victims/${GHOST_ID}/override`, body: { payload: { a: 1 } } },
@@ -231,8 +240,8 @@ const MATRIX: readonly MatrixRow[] = [
     name: 'POST /sync (rescuer observation)',
     method: 'post',
     path: () => '/api/v1/sync',
-    body: () => ({ payload: { osp68: 'ac19-matrix' } }),
-    expected: { rescuer: 201, coordinator: 403, administrator: 403 },
+    body: syncBody,
+    expected: { rescuer: 200, coordinator: 403, administrator: 403 },
   },
   {
     name: 'GET /victims',
@@ -346,8 +355,8 @@ describe('AC-19 / OSP-62: full role matrix with real users (403 ROLE_FORBIDDEN o
 
         // Oluşan kayıtlar assertion'dan ÖNCE temizlik listesine eklenir (test kırılsa da artık kalmaz).
         trackCreatedUser(row.path(), res);
-        if (row.method === 'post' && row.path() === '/api/v1/sync' && res.status === 201) {
-          cleanup.observationIds.add(res.body.observation.id as string);
+        if (row.method === 'post' && row.path() === '/api/v1/sync' && res.status === 200) {
+          expect(res.body.observations).toEqual([{ status: 'created' }]);
         }
 
         expect(res.status).toBe(row.expected[role]);
@@ -377,8 +386,13 @@ describe('AC-19 / OSP-62: full role matrix with real users (403 ROLE_FORBIDDEN o
     expect(res.status).toBe(403);
     expect(res.body.error_code).toBe('ROLE_FORBIDDEN');
 
-    const { data: victim } = await admin.from('victim_records').select('payload').eq('id', victimId).single();
-    expect(JSON.stringify(victim?.payload)).not.toContain('admin-must-not-write');
+    const { data: victim } = await admin
+      .from('victim_records')
+      .select('coordinator_override')
+      .eq('id', victimId)
+      .single();
+    expect(victim).not.toBeNull();
+    expect(JSON.stringify(victim?.coordinator_override)).not.toContain('admin-must-not-write');
 
     const { data: rows, error } = await admin
       .from('audit_logs')
@@ -422,7 +436,7 @@ describe('AC-19 / OSP-66: revocation takes effect on the very next request with 
     expect(first.status).toBe(403);
     expect(first.body).toEqual({ error_code: 'DEVICE_REVOKED', message: expect.any(String) });
     // İş uçlarında da aynı sonuç (rol kontrolüne hiç ulaşılmaz).
-    const sync = await authed(request(app).post('/api/v1/sync'), target).send({ payload: { a: 1 } });
+    const sync = await authed(request(app).post('/api/v1/sync'), target).send(syncBody());
     expect(sync.status).toBe(403);
     expect(sync.body.error_code).toBe('DEVICE_REVOKED');
 

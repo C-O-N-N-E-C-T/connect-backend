@@ -19,8 +19,9 @@ npx supabase stop
 `npm test` does **not** run these tests (`tests/integration/**` is excluded in `vitest.config.ts`).
 Only the guard's unit test (`tests/osp68-local-guard.test.ts`) runs there.
 
-Test counts (2026-11-28): **87 integration tests** (`osp68-ac19-auth` 63, `osp68-ac28-audit` 12,
-`osp68-ac28-rls` 12) and **475 unit tests** in `npm test`, including the guard's unit test.
+Test counts (2026-12-02, after OSP-97): **130 integration tests** in 4 files (`osp68-ac19-auth` 63,
+`osp68-ac28-audit` 12, `osp68-ac28-rls` 17, `osp97-sync` 38) and **717 unit tests** in 27 files in
+`npm test`, including the guard's unit test.
 
 Files run one after another (`fileParallelism: false`): they share one database and one GoTrue
 rate limit, and the purge affects whole tables.

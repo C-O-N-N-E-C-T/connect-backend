@@ -1,0 +1,559 @@
+{
+  "schema": "connect-sos-test-vectors",
+  "schemaVersion": 1,
+  "specVersion": "2.3",
+  "byteOrder": "big-endian",
+  "constants": {
+    "companyId": 65535,
+    "magicHex": "434E",
+    "payloadLength": 18,
+    "maxHops": 5,
+    "defaultTtl": 5,
+    "baroOffsetHpa": 500,
+    "baroNotAvailable": 65535
+  },
+  "comparison": {
+    "packetFields": "exact",
+    "normativeBaroField": "baroPressureRaw",
+    "baroPressureHpa": {
+      "informative": true,
+      "decimals": 2,
+      "rule": "Bilgi amaçlıdır; normatif alan baroPressureRaw'dır. Hesaplanan hPa 2 ondalığa yuvarlanarak karşılaştırılır (ör. 500 + 65534/100 = 1155.3400000000001 → 1155.34); ham kayan nokta eşitliği kullanılmaz. null = N/A (0xFFFF)."
+    }
+  },
+  "baroEncodingRule": "raw = floor((hPa - 500) * 100 + 0.5); null, NaN, sonsuz veya sonucu 0..65534 dışında olan değer → 65535",
+  "rejectOrder": [
+    "COMPANY_ID",
+    "MAGIC",
+    "LEN",
+    "VERSION",
+    "SEGMENT",
+    "SESSION_ZERO",
+    "HEADCOUNT_ZERO",
+    "BATTERY_RANGE",
+    "ROUTING_ZERO",
+    "HOPS_EXCEEDED",
+    "ACTIVITY_INVALID",
+    "BLOOD_RANGE",
+    "AGE_RANGE"
+  ],
+  "vectors": [
+    {
+      "id": "valid-minimal-sprint5-default",
+      "description": "Sprint 5 varsayılanı / Sprint 5 default: 1 kişi, pil %73, barometre yok, rıza yok.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E111234567800015001490000FFFF00000000",
+      "roundTrip": true,
+      "expected": {
+        "result": "ok",
+        "packet": {
+          "version": 1,
+          "segIdx": 0,
+          "segTotal": 1,
+          "sessionId": 305419896,
+          "seqNum": 1,
+          "ttl": 5,
+          "hopCount": 0,
+          "headcount": 1,
+          "batteryPct": 73,
+          "sosDurationMin": 0,
+          "baroPressureRaw": 65535,
+          "baroPressureHpa": null,
+          "activityState": 0,
+          "baroCalibrated": false,
+          "consentMask": 0,
+          "bloodType": null,
+          "ageGroup": null,
+          "gender": null,
+          "allergyFlags": null,
+          "chronicFlags": null
+        }
+      }
+    },
+    {
+      "id": "valid-high-bytes-full-health",
+      "description": "0x80 üstü baytlar, seq 65535, tüm rızalar açık / high bytes, max seq, full consent.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E11DEADBEEFFFFF32C8649C40C87D601F65EF",
+      "roundTrip": true,
+      "expected": {
+        "result": "ok",
+        "packet": {
+          "version": 1,
+          "segIdx": 0,
+          "segTotal": 1,
+          "sessionId": 3735928559,
+          "seqNum": 65535,
+          "ttl": 3,
+          "hopCount": 2,
+          "headcount": 200,
+          "batteryPct": 100,
+          "sosDurationMin": 40000,
+          "baroPressureRaw": 51325,
+          "baroPressureHpa": 1013.25,
+          "activityState": 1,
+          "baroCalibrated": true,
+          "consentMask": 31,
+          "bloodType": 6,
+          "ageGroup": 5,
+          "gender": 3,
+          "allergyFlags": 5,
+          "chronicFlags": 7
+        }
+      }
+    },
+    {
+      "id": "decode-consent-masking-and-reserved",
+      "description": "Rızasız sağlık alanları null, reserved bitler yok sayılır / unconsented fields null, reserved bits ignored.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E1180000001123450030F005A0000BFE234FF",
+      "roundTrip": false,
+      "expected": {
+        "result": "ok",
+        "packet": {
+          "version": 1,
+          "segIdx": 0,
+          "segTotal": 1,
+          "sessionId": 2147483649,
+          "seqNum": 4660,
+          "ttl": 5,
+          "hopCount": 0,
+          "headcount": 3,
+          "batteryPct": 15,
+          "sosDurationMin": 90,
+          "baroPressureRaw": 0,
+          "baroPressureHpa": 500.0,
+          "activityState": 2,
+          "baroCalibrated": true,
+          "consentMask": 2,
+          "bloodType": null,
+          "ageGroup": 4,
+          "gender": null,
+          "allergyFlags": null,
+          "chronicFlags": null
+        }
+      }
+    },
+    {
+      "id": "valid-boundaries",
+      "description": "ttl 0 + hop 5, 255 kişi, pil 0, süre 65535, baro 0xFFFE (1155.34 hPa) / boundary values.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E1100000001000005FF00FFFFFFFE20000000",
+      "roundTrip": true,
+      "expected": {
+        "result": "ok",
+        "packet": {
+          "version": 1,
+          "segIdx": 0,
+          "segTotal": 1,
+          "sessionId": 1,
+          "seqNum": 0,
+          "ttl": 0,
+          "hopCount": 5,
+          "headcount": 255,
+          "batteryPct": 0,
+          "sosDurationMin": 65535,
+          "baroPressureRaw": 65534,
+          "baroPressureHpa": 1155.34,
+          "activityState": 0,
+          "baroCalibrated": true,
+          "consentMask": 0,
+          "bloodType": null,
+          "ageGroup": null,
+          "gender": null,
+          "allergyFlags": null,
+          "chronicFlags": null
+        }
+      }
+    },
+    {
+      "id": "valid-hops-5",
+      "description": "hopCount == maxHops (5) kabul edilir / hopCount equal to maxHops is accepted.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E111234567800010501490000FFFF00000000",
+      "roundTrip": true,
+      "expected": {
+        "result": "ok",
+        "packet": {
+          "version": 1,
+          "segIdx": 0,
+          "segTotal": 1,
+          "sessionId": 305419896,
+          "seqNum": 1,
+          "ttl": 0,
+          "hopCount": 5,
+          "headcount": 1,
+          "batteryPct": 73,
+          "sosDurationMin": 0,
+          "baroPressureRaw": 65535,
+          "baroPressureHpa": null,
+          "activityState": 0,
+          "baroCalibrated": false,
+          "consentMask": 0,
+          "bloodType": null,
+          "ageGroup": null,
+          "gender": null,
+          "allergyFlags": null,
+          "chronicFlags": null
+        }
+      }
+    },
+    {
+      "id": "valid-segment-idx2-total3",
+      "description": "segTotal 3 ve segIdx 2 (en büyük segment başlığı 0x1B) geçerlidir / largest multi-segment header is valid.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E1B1234567800015001490000FFFF00000000",
+      "roundTrip": true,
+      "expected": {
+        "result": "ok",
+        "packet": {
+          "version": 1,
+          "segIdx": 2,
+          "segTotal": 3,
+          "sessionId": 305419896,
+          "seqNum": 1,
+          "ttl": 5,
+          "hopCount": 0,
+          "headcount": 1,
+          "batteryPct": 73,
+          "sosDurationMin": 0,
+          "baroPressureRaw": 65535,
+          "baroPressureHpa": null,
+          "activityState": 0,
+          "baroCalibrated": false,
+          "consentMask": 0,
+          "bloodType": null,
+          "ageGroup": null,
+          "gender": null,
+          "allergyFlags": null,
+          "chronicFlags": null
+        }
+      }
+    },
+    {
+      "id": "valid-segment-idx1-total2",
+      "description": "segTotal 2 ve segIdx 1 geçerlidir (ileride genişletme) / multi-segment header is valid.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E161234567800015001490000FFFF00000000",
+      "roundTrip": true,
+      "expected": {
+        "result": "ok",
+        "packet": {
+          "version": 1,
+          "segIdx": 1,
+          "segTotal": 2,
+          "sessionId": 305419896,
+          "seqNum": 1,
+          "ttl": 5,
+          "hopCount": 0,
+          "headcount": 1,
+          "batteryPct": 73,
+          "sosDurationMin": 0,
+          "baroPressureRaw": 65535,
+          "baroPressureHpa": null,
+          "activityState": 0,
+          "baroCalibrated": false,
+          "consentMask": 0,
+          "bloodType": null,
+          "ageGroup": null,
+          "gender": null,
+          "allergyFlags": null,
+          "chronicFlags": null
+        }
+      }
+    },
+    {
+      "id": "reject-company-apple",
+      "description": "Şirket ID 0x004C (Apple) / company ID is not 0xFFFF.",
+      "companyId": 76,
+      "manufacturerDataHex": "434E111234567800015001490000FFFF00000000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "COMPANY_ID"
+      }
+    },
+    {
+      "id": "reject-magic-wrong",
+      "description": "İlk iki bayt 'CO' / magic is not 'CN'.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434F111234567800015001490000FFFF00000000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "MAGIC"
+      }
+    },
+    {
+      "id": "reject-magic-empty",
+      "description": "Boş üretici verisi / empty manufacturer data.",
+      "companyId": 65535,
+      "manufacturerDataHex": "",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "MAGIC"
+      }
+    },
+    {
+      "id": "reject-magic-single-byte",
+      "description": "Tek bayt 0x43: magic için yetersiz / single byte is not a full magic.",
+      "companyId": 65535,
+      "manufacturerDataHex": "43",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "MAGIC"
+      }
+    },
+    {
+      "id": "reject-len-magic-only",
+      "description": "Yalnızca 'CN', yük yok: magic doğru, uzunluk yanlış / magic only, no payload.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "LEN"
+      }
+    },
+    {
+      "id": "reject-len-17",
+      "description": "Magic sonrası 17 bayt / 17-byte payload.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E111234567800015001490000FFFF000000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "LEN"
+      }
+    },
+    {
+      "id": "reject-len-19",
+      "description": "Magic sonrası 19 bayt / 19-byte payload.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E111234567800015001490000FFFF0000000000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "LEN"
+      }
+    },
+    {
+      "id": "reject-version-2",
+      "description": "version 2 / unsupported version.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E211234567800015001490000FFFF00000000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "VERSION"
+      }
+    },
+    {
+      "id": "reject-segment-total-zero",
+      "description": "segTotal 0.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E101234567800015001490000FFFF00000000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "SEGMENT"
+      }
+    },
+    {
+      "id": "reject-segment-idx-ge-total",
+      "description": "segIdx 1 >= segTotal 1.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E151234567800015001490000FFFF00000000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "SEGMENT"
+      }
+    },
+    {
+      "id": "reject-session-zero",
+      "description": "sessionId 0.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E110000000000015001490000FFFF00000000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "SESSION_ZERO"
+      }
+    },
+    {
+      "id": "reject-headcount-zero",
+      "description": "headcount 0.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E111234567800015000490000FFFF00000000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "HEADCOUNT_ZERO"
+      }
+    },
+    {
+      "id": "reject-battery-101",
+      "description": "batteryPct 101.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E111234567800015001650000FFFF00000000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "BATTERY_RANGE"
+      }
+    },
+    {
+      "id": "reject-battery-255",
+      "description": "batteryPct 255 (işaretsiz okunmalı / must be read unsigned).",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E111234567800015001FF0000FFFF00000000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "BATTERY_RANGE"
+      }
+    },
+    {
+      "id": "reject-routing-zero",
+      "description": "ttl 0 ve hopCount 0 / ttl and hopCount both zero.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E111234567800010001490000FFFF00000000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "ROUTING_ZERO"
+      }
+    },
+    {
+      "id": "reject-hops-6",
+      "description": "hopCount 6 > maxHops 5.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E111234567800011601490000FFFF00000000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "HOPS_EXCEEDED"
+      }
+    },
+    {
+      "id": "reject-activity-11",
+      "description": "activityState 0b11.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E111234567800015001490000FFFFC0000000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "ACTIVITY_INVALID"
+      }
+    },
+    {
+      "id": "reject-blood-9-consented",
+      "description": "bloodType 9, rıza açık / consented.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E111234567800015001490000FFFF00019000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "BLOOD_RANGE"
+      }
+    },
+    {
+      "id": "reject-blood-15-unconsented",
+      "description": "bloodType 15, rıza kapalı: aralık kontrolü rızadan bağımsız / range check ignores consent.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E111234567800015001490000FFFF0000F000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "BLOOD_RANGE"
+      }
+    },
+    {
+      "id": "reject-age-6",
+      "description": "ageGroup 6.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E111234567800015001490000FFFF00020600",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "AGE_RANGE"
+      }
+    },
+    {
+      "id": "reject-order-blood-over-age",
+      "description": "bloodType 9 ve ageGroup 6 birlikte: önce BLOOD_RANGE / BLOOD_RANGE is checked before AGE_RANGE.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E111234567800015001490000FFFF00009600",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "BLOOD_RANGE"
+      }
+    },
+    {
+      "id": "reject-order-version-over-session",
+      "description": "version 2 ve sessionId 0: önce VERSION / VERSION is checked before SESSION_ZERO.",
+      "companyId": 65535,
+      "manufacturerDataHex": "434E210000000000015001490000FFFF00000000",
+      "roundTrip": false,
+      "expected": {
+        "result": "rejected",
+        "reason": "VERSION"
+      }
+    }
+  ],
+  "baroEncoding": [
+    {
+      "id": "baro-max-1155.34",
+      "description": "(1155.34-500)*100 = 65533.999…; kesme 65533 verir, yuvarlama 65534 vermeli.",
+      "hPa": 1155.34,
+      "special": null,
+      "expectedRaw": 65534
+    },
+    {
+      "id": "baro-min-500.00",
+      "description": "Alt sınır.",
+      "hPa": 500.0,
+      "special": null,
+      "expectedRaw": 0
+    },
+    {
+      "id": "baro-standard-1013.25",
+      "description": "Standart deniz seviyesi basıncı.",
+      "hPa": 1013.25,
+      "special": null,
+      "expectedRaw": 51325
+    },
+    {
+      "id": "baro-below-range-499.99",
+      "description": "Aralık altı → N/A (underflow yok).",
+      "hPa": 499.99,
+      "special": null,
+      "expectedRaw": 65535
+    },
+    {
+      "id": "baro-above-range-1155.35",
+      "description": "Aralık üstü → N/A (65535 N/A ile çakışmaz).",
+      "hPa": 1155.35,
+      "special": null,
+      "expectedRaw": 65535
+    },
+    {
+      "id": "baro-null",
+      "description": "Sensör yok → N/A.",
+      "hPa": null,
+      "special": null,
+      "expectedRaw": 65535
+    },
+    {
+      "id": "baro-nan",
+      "description": "NaN → N/A (JSON'da sayı olmadığı için 'special' alanıyla verilir).",
+      "hPa": null,
+      "special": "NaN",
+      "expectedRaw": 65535
+    }
+  ]
+}
