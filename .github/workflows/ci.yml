@@ -1,0 +1,96 @@
+name: CI
+
+# OSP-94 (VCTL-1, VCTL-3, VCTL-4): every PR to main runs typecheck, build, unit tests and the
+# Supertest API integration suite against a throwaway local Supabase stack. No secrets are used:
+# unit tests run with the built-in test defaults in src/config/env.ts, and integration tests read
+# the local stack's own keys from `npx supabase status` (tests/integration/global-setup.ts).
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  unit:
+    name: unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js (version from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build (same command as the Render deploy)
+        run: npm run build
+
+      - name: Unit tests (fakes / in-memory, no network, no .env)
+        run: npm test
+
+  integration:
+    name: integration
+    needs: unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js (version from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies (includes the pinned Supabase CLI)
+        run: npm ci
+
+      - name: Start local Supabase (Docker; applies supabase/migrations and seed.sql)
+        id: supabase_start
+        # Only services the tests use are started: Postgres, GoTrue, PostgREST, Kong, Mailpit.
+        # stdout (the summary with the throwaway stack's local keys) is discarded so no keys reach
+        # the public log; progress and errors go to stderr and stay visible.
+        run: >-
+          npx supabase start
+          --exclude studio,postgres-meta,imgproxy,storage-api,edge-runtime,logflare,vector,supavisor,realtime
+          > /dev/null
+
+      - name: Supertest API integration tests (real Express app + local Supabase)
+        run: npm run test:integration
+
+      - name: Show Supabase container status on failure
+        if: failure()
+        # Container names and status only; never `supabase status` (it prints keys).
+        run: docker ps -a --filter "name=supabase_" --format "table {{.Names}}\t{{.Status}}"
+
+      - name: Stop local Supabase and delete its volumes
+        if: always() && steps.supabase_start.conclusion != 'skipped'
+        continue-on-error: true
+        run: npx supabase stop --no-backup

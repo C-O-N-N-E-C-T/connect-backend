@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
+
+## [0.4.0] - 2026-12-03
+
+First tagged release (Jira OSP-94, VCTL-2). The same version is tagged in connect-web and connect-mobile.
+
+### Added
+- OSP-94: GitHub Actions CI on every PR to `main`: typecheck, build, unit tests and Supertest API integration tests against a local Docker Supabase.
+- OSP-57: Express + TypeScript service, validated env loader, Supabase CLI config, Node 26 / TypeScript 5.9 alignment, `check:env`.
+- OSP-58: auth schema migrations and the custom access token hook.
+- OSP-59: idempotent seeder for administrator / coordinator / rescuer accounts.
+- OSP-67: 30-day retention purge function and pg_cron schedule.
+- OSP-64: HTTPS enforcement (426), HSTS, strict CORS and auth rate limiting.
+- OSP-61: JWT auth guard on `/api/v1` with exact public-route exclusions.
+- OSP-62: `requireRole` RBAC middleware and business endpoint stubs.
+- OSP-60: `POST /api/v1/auth/session` (device binding, login audit, offline grant) and `POST /api/v1/auth/logout`.
+- OSP-65: append-only `audit_logs` and auditing of victim-data endpoints.
+- OSP-66: administrator API (user provisioning, device and global revoke, audit log queries).
+- OSP-70: `GET /api/v1/auth/me` session check.
+- OSP-63: deny-by-default RLS policies and table privileges.
+- OSP-68: local-only integration suite for AC-19 / AC-28.
+- OSP-97: real `POST /api/v1/sync` with sequence-aware victim dedup, suspicious flagging and append-only `rescuer_observations`; `victim_records` / `field_notes` tables replace the OSP-58 stubs; TypeScript port of the 18-byte SOS codec tested against the shared protocol vectors.
+
+### Changed
+- `package.json` version 0.1.0 → 0.4.0.
+
+[0.4.0]: https://github.com/C-O-N-N-E-C-T/connect-backend/releases/tag/v0.4.0
