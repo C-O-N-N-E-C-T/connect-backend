@@ -18,7 +18,10 @@ const allSql = migrationFiles
   .map((f) => stripComments(fs.readFileSync(path.join(MIGRATIONS, f), 'utf8')))
   .join('\n');
 
-const DENY_TABLES = ['victim_records', 'rescuer_observations', 'audit_logs'];
+const DENY_TABLES = ['victim_records', 'rescuer_observations', 'field_notes', 'audit_logs'];
+// OSP-97: stub tablolar gerçek şemayla yeniden oluşturuldu (+ field_notes); yetkiler orada tekrar kapatılır.
+const OSP97_FILE = '20261202120000_osp97_victim_sync_tables.sql';
+const osp97Sql = stripComments(fs.readFileSync(path.join(MIGRATIONS, OSP97_FILE), 'utf8'));
 const SELF_READ = [
   ['user_profiles', 'id'],
   ['user_devices', 'user_id'],
@@ -85,6 +88,29 @@ describe('OSP-63: deny-by-default tables (all migrations)', () => {
     expect(sql).toMatch(
       new RegExp(`REVOKE\\s+ALL\\s+ON\\s+public\\.${table}\\s+FROM\\s+PUBLIC,\\s*anon,\\s*authenticated;`, 'i'),
     );
+  });
+
+  it.each(['victim_records', 'rescuer_observations', 'field_notes'])(
+    'OSP-97 %s: recreated with RLS on and ALL privileges revoked from client roles',
+    (table) => {
+      expect(osp97Sql).toMatch(
+        new RegExp(`ALTER\\s+TABLE\\s+public\\.${table}\\s+ENABLE\\s+ROW\\s+LEVEL\\s+SECURITY`, 'i'),
+      );
+      expect(osp97Sql).toMatch(
+        new RegExp(
+          `REVOKE\\s+ALL\\s+ON\\s+public\\.${table}\\s+FROM\\s+PUBLIC,\\s*anon,\\s*authenticated(,\\s*service_role)?;`,
+          'i',
+        ),
+      );
+      expect(osp97Sql).not.toMatch(new RegExp(`GRANT[^;]*ON[^;]*public\\.${table}\\b[^;]*TO\\s+(anon|authenticated|PUBLIC)`, 'i'));
+    },
+  );
+
+  it('OSP-97 runs after OSP-63 and repeats the guard block', () => {
+    expect(migrationFiles.indexOf(OSP97_FILE)).toBeGreaterThan(migrationFiles.indexOf(FILE));
+    expect(osp97Sql).toMatch(/relrowsecurity/i);
+    expect(osp97Sql).toMatch(/has_table_privilege\(/i);
+    expect(osp97Sql).toMatch(/security_invoker=true/i);
   });
 
   it('does not change the OSP-65 audit_logs privileges', () => {

@@ -14,6 +14,7 @@ The Supabase anon key ships in every web and mobile build. With it plus a user's
 |---|---|---|---|
 | `victim_records` | permission denied | permission denied | full (bypasses RLS) |
 | `rescuer_observations` | permission denied | permission denied | full |
+| `field_notes` (OSP-97) | permission denied | permission denied | SELECT/INSERT/UPDATE/DELETE |
 | `audit_logs` | permission denied | SELECT → **0 rows** (no policy) | SELECT, INSERT (OSP-65) |
 | `user_profiles` | permission denied | SELECT **own row only, only while `is_active`** | full |
 | `user_devices` | permission denied | SELECT **own rows only, only while `is_active`** | full |

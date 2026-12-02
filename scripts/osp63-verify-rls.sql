@@ -28,10 +28,18 @@ INSERT INTO public.user_devices (user_id, device_id, device_name)
 VALUES ('00000000-0000-4000-a000-00000000000a', gen_random_uuid(), 'A phone'),
        ('00000000-0000-4000-a000-00000000000b', gen_random_uuid(), 'B phone');
 
-INSERT INTO public.victim_records (created_by, payload)
-VALUES ('00000000-0000-4000-a000-00000000000b', '{"osp63": true}');
-INSERT INTO public.rescuer_observations (created_by, payload)
-VALUES ('00000000-0000-4000-a000-00000000000b', '{"osp63": true}');
+-- OSP-97: gerçek şema; sabit session_id 4000000063 ile.
+INSERT INTO public.victim_records (session_id, last_seq_num, first_seen_at, seq_first_seen_at, last_seen_at,
+  protocol_version, seg_idx, seg_total, headcount, battery_pct, sos_duration_min, baro_pressure_raw,
+  baro_calibrated, consent_mask, last_rssi, last_hop_count, created_by)
+VALUES (4000000063, 1, now(), now(), now(), 1, 0, 1, 1, 73, 0, 65535, false, 0, -60, 0,
+        '00000000-0000-4000-a000-00000000000b');
+INSERT INTO public.rescuer_observations (session_id, seq_num, rescuer_id, raw_payload, ttl, hop_count, rssi,
+  merge_status, observed_at)
+VALUES (4000000063, 1, '00000000-0000-4000-a000-00000000000b',
+        decode('11ee6b283f00015001490000ffff00000000', 'hex'), 5, 0, -60, 'created', now());
+INSERT INTO public.field_notes (id, session_id, rescuer_id, note_text, created_at)
+VALUES (gen_random_uuid(), 4000000063, '00000000-0000-4000-a000-00000000000b', 'osp63 note', now());
 INSERT INTO public.audit_logs (actor_user_id, actor_role, action_type)
 VALUES ('00000000-0000-4000-a000-00000000000a', 'coordinator', 'OSP63_TEST');
 
@@ -131,6 +139,10 @@ SELECT pg_temp.expect_denied('AC-2 coordinator SELECT victim_records', 'authenti
   '00000000-0000-4000-a000-00000000000a', 'coordinator', 'SELECT * FROM public.victim_records');
 SELECT pg_temp.expect_denied('AC-2 coordinator SELECT rescuer_observations', 'authenticated',
   '00000000-0000-4000-a000-00000000000a', 'coordinator', 'SELECT * FROM public.rescuer_observations');
+SELECT pg_temp.expect_denied('AC-2 anon SELECT field_notes', 'anon', NULL, NULL,
+  'SELECT * FROM public.field_notes');
+SELECT pg_temp.expect_denied('AC-2 rescuer SELECT field_notes', 'authenticated',
+  '00000000-0000-4000-a000-00000000000b', 'rescuer', 'SELECT * FROM public.field_notes');
 SELECT pg_temp.expect_denied('AC-2 anon SELECT audit_logs', 'anon', NULL, NULL,
   'SELECT * FROM public.audit_logs');
 SELECT pg_temp.expect_rows('AC-2 coordinator SELECT audit_logs', 'authenticated',
@@ -139,7 +151,16 @@ SELECT pg_temp.expect_rows('AC-2 coordinator SELECT audit_logs', 'authenticated'
 -- Writes and TRUNCATE (TRUNCATE ignores RLS, only privileges stop it)
 SELECT pg_temp.expect_denied('coordinator INSERT victim_records', 'authenticated',
   '00000000-0000-4000-a000-00000000000a', 'coordinator',
-  $q$INSERT INTO public.victim_records (payload) VALUES ('{}')$q$);
+  $q$INSERT INTO public.victim_records (session_id, last_seq_num, first_seen_at, seq_first_seen_at,
+     last_seen_at, protocol_version, seg_idx, seg_total, headcount, battery_pct, sos_duration_min,
+     baro_pressure_raw, baro_calibrated, consent_mask, last_rssi, last_hop_count)
+     VALUES (4000000064, 1, now(), now(), now(), 1, 0, 1, 1, 73, 0, 65535, false, 0, -60, 0)$q$);
+SELECT pg_temp.expect_denied('rescuer INSERT field_notes', 'authenticated',
+  '00000000-0000-4000-a000-00000000000b', 'rescuer',
+  $q$INSERT INTO public.field_notes (id, session_id, note_text, created_at)
+     VALUES (gen_random_uuid(), 4000000063, 'forged', now())$q$);
+SELECT pg_temp.expect_denied('anon TRUNCATE field_notes', 'anon', NULL, NULL,
+  'TRUNCATE public.field_notes');
 SELECT pg_temp.expect_denied('coordinator TRUNCATE victim_records', 'authenticated',
   '00000000-0000-4000-a000-00000000000a', 'coordinator', 'TRUNCATE public.victim_records');
 SELECT pg_temp.expect_denied('anon TRUNCATE rescuer_observations', 'anon', NULL, NULL,
@@ -210,7 +231,9 @@ END
 $$;
 
 SELECT pg_temp.expect_rows('backend service_role reads victim_records', 'service_role', NULL, NULL,
-  $q$SELECT * FROM public.victim_records WHERE payload ->> 'osp63' = 'true'$q$, 1);
+  $q$SELECT * FROM public.victim_records WHERE session_id = 4000000063$q$, 1);
+SELECT pg_temp.expect_rows('backend service_role reads field_notes', 'service_role', NULL, NULL,
+  $q$SELECT * FROM public.field_notes WHERE session_id = 4000000063$q$, 1);
 SELECT pg_temp.expect_rows('backend service_role reads all profiles', 'service_role', NULL, NULL,
   $q$SELECT * FROM public.user_profiles WHERE id IN ('00000000-0000-4000-a000-00000000000a', '00000000-0000-4000-a000-00000000000b')$q$, 2);
 SELECT pg_temp.expect_rows('backend service_role reads audit_logs', 'service_role', NULL, NULL,

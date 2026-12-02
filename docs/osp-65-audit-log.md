@@ -38,7 +38,7 @@ await defaultAuditLogStore.write({
 | `GET /victims` | coordinator, administrator | route: `audit.list(req, { result_count })` | **one** `VICTIM_LIST_VIEW`, `metadata = { filters, result_count }` |
 | `GET /victims/:id` | coordinator, administrator | route: `audit.view(req, id)` | `VICTIM_VIEW` + `target_record_id` |
 | `PATCH /victims/:id/override` | coordinator | store, same transaction: `override_victim_audited` | `VICTIM_UPDATE` + `target_record_id`, `metadata = { override: true, has_reason }` |
-| `POST /sync` | rescuer | store, same transaction: `sync_observation_audited` | `OBSERVATION_SYNC` + `target_record_id` (observation id) |
+| `POST /sync` | rescuer | store, same transaction: `sync_batch_audited` (OSP-97) | `OBSERVATION_SYNC`: one batch summary row (`target_record_id` NULL, `metadata.batch_id` + counts) plus one row per touched victim (`target_record_id` = victim id); see [osp-97-sync.md](osp-97-sync.md) |
 | `POST /assignments` | coordinator | not audited (see below) | none |
 
 Failed requests (400, 401, 403, 404, ...) write no row. Only validated filter values go into `filters`.
@@ -49,9 +49,9 @@ The route reads, then `await`s `audit.list` / `audit.view`, then answers. If the
 
 ### Writes: one transaction (migration `20261123120000_osp65_atomic_victim_writes.sql`)
 
-`VictimStore.insertObservation(payload, actor)` and `VictimStore.overrideVictim(id, payload, actor, { reason })` (`src/services/victim-store.ts`) call SQL functions that do the write **and** the `audit_logs` insert together:
+`VictimStore.syncBatch(input, actor)` (OSP-97, formerly `insertObservation`) and `VictimStore.overrideVictim(id, payload, actor, { reason })` (`src/services/victim-store.ts`) call SQL functions that do the write **and** the `audit_logs` insert together:
 
-- If the audit insert fails, the write is rolled back too, and the client gets 500. A retried `/sync` therefore cannot create a duplicate observation.
+- If the audit insert fails, the write is rolled back too, and the client gets 500. A retried `/sync` therefore cannot create a duplicate observation (OSP-97 additionally dedups retries on `(rescuer_id, session_id, seq_num, observed_at)`).
 - `override_victim_audited` locks the row (`FOR UPDATE`), so two overrides at the same moment cannot overwrite each other. It returns `NULL` (-> 404, no row) for an unknown id.
 - Both functions are `SECURITY INVOKER` with `search_path = ''`, and only `service_role` can execute them.
 - The actor (`user_id`, `role`, `device_id`) comes from `req.auth`, never from the body.
@@ -101,7 +101,7 @@ SELECT public.purge_expired_records();                                -- OK
 - `audit_logs` artık **yalnızca eklenebilir**: UPDATE, DELETE ve TRUNCATE `service_role` ile bile DB hatası verir.
 - Yetkiler önce `REVOKE ALL` ile kaldırılır. Sonra yalnızca `authenticated` rolüne `SELECT` (RLS'e bağlı, OSP-63) ve `service_role` rolüne `SELECT, INSERT` verilir. `anon` hiçbir şey yapamaz.
 - **Okuma uçları** (`GET /victims`, `GET /victims/:id`): route audit satırını cevaptan önce yazar. Yazılamazsa **500** döner ve veri gönderilmez.
-- **Yazma uçları** (`POST /sync`, `PATCH /victims/:id/override`): değişiklik ve audit satırı **tek transaction'da** yazılır (`sync_observation_audited`, `override_victim_audited`). Audit yazılamazsa değişiklik de geri alınır. Böylece audit'siz değişiklik kalmaz ve `/sync` tekrar denendiğinde çift kayıt oluşmaz.
+- **Yazma uçları** (`POST /sync`, `PATCH /victims/:id/override`): değişiklik ve audit satırı **tek transaction'da** yazılır (`sync_batch_audited` — OSP-97, `override_victim_audited`). Audit yazılamazsa değişiklik de geri alınır. Böylece audit'siz değişiklik kalmaz ve `/sync` tekrar denendiğinde çift kayıt oluşmaz.
 - Override gerekçesi (serbest metin) audit tablosuna **yazılmaz**, sadece `has_reason` yazılır. Metin kazazede kaydında kalır ve 30 gün sonra kayıtla birlikte silinir.
 - `POST /assignments` henüz hiçbir şey kaydetmediği için audit edilmez (TODO). Bu konuda ekip kararı gerekiyor.
 - `requireVictimAudit`: audit edilmemiş bir isteğe dönen 2xx victim cevabı **500**'e çevrilir.

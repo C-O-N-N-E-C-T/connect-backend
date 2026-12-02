@@ -1,9 +1,10 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHmac, randomInt, randomUUID } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Express } from 'express';
 import request from 'supertest';
 import { inject } from 'vitest';
 import type { AppRole } from '../../src/types/database.js';
+import { encodeSosPayload, DEFAULT_PACKET } from '../helpers/sos-packet.js';
 import { assertLocalUrl, requireProvidedConfig } from './local-guard.js';
 
 /**
@@ -72,15 +73,17 @@ export function nextIp(): string {
 export interface Cleanup {
   userIds: Set<string>;
   victimIds: Set<string>;
-  observationIds: Set<string>;
+  /** OSP-97: victim_records.session_id; silinince gözlemler ve notlar CASCADE ile gider. */
+  sessionIds: Set<number>;
 }
 
 export function newCleanup(): Cleanup {
-  return { userIds: new Set(), victimIds: new Set(), observationIds: new Set() };
+  return { userIds: new Set(), victimIds: new Set(), sessionIds: new Set() };
 }
 
 /**
- * Oluşturulan victim/observation kayıtlarını ve kullanıcıları siler.
+ * Oluşturulan kazazede kayıtlarını ve kullanıcıları siler. OSP-97: rescuer_observations ve
+ * field_notes victim_records'a ON DELETE CASCADE ile bağlıdır; kazazedeyle birlikte silinir.
  * - Kullanıcı silinince user_profiles ve user_devices ON DELETE CASCADE ile gider.
  * - audit_logs'ta kullanıcıya FK yok (OSP-65 kaldırdı), bu yüzden append-only audit satırları
  *   silmeyi engellemez; satırlar yerel DB'de kalır (docs/osp-68-verification.md).
@@ -90,12 +93,12 @@ export async function runCleanup(cleanup: Cleanup): Promise<void> {
   const admin = serviceClient();
   const errors: string[] = [];
 
-  if (cleanup.observationIds.size > 0) {
+  if (cleanup.sessionIds.size > 0) {
     const { error } = await admin
-      .from('rescuer_observations')
+      .from('victim_records')
       .delete()
-      .in('id', [...cleanup.observationIds]);
-    if (error) errors.push(`rescuer_observations: ${error.message}`);
+      .in('session_id', [...cleanup.sessionIds]);
+    if (error) errors.push(`victim_records (session_id): ${error.message}`);
   }
   if (cleanup.victimIds.size > 0) {
     const { error } = await admin.from('victim_records').delete().in('id', [...cleanup.victimIds]);
@@ -106,6 +109,79 @@ export async function runCleanup(cleanup: Cleanup): Promise<void> {
     if (error) errors.push(`auth user ${id}: ${error.message}`);
   }
   if (errors.length > 0) throw new Error(`[OSP-68] cleanup failed:\n${errors.join('\n')}`);
+}
+
+// ---------------------------------------------------------------------------------------------
+// OSP-97: kazazede / gözlem fikstürleri (service_role ile doğrudan tabloya)
+// ---------------------------------------------------------------------------------------------
+/** Çalıştırmalar arasında çakışmayan rastgele uint32 session_id (1..2^32-1). */
+export function randomSessionId(): number {
+  return randomInt(1, 2 ** 32);
+}
+
+/** Geçerli bir victim_records satırı (Sprint 5 varsayılan paketi); `overrides` ile değiştirilir. */
+export function victimRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const now = new Date().toISOString();
+  return {
+    session_id: randomSessionId(),
+    last_seq_num: 1,
+    first_seen_at: now,
+    seq_first_seen_at: now,
+    last_seen_at: now,
+    protocol_version: 1,
+    seg_idx: 0,
+    seg_total: 1,
+    headcount: 1,
+    battery_pct: 73,
+    sos_duration_min: 0,
+    baro_pressure_raw: 65535,
+    activity_state: 'INCONCLUSIVE',
+    baro_calibrated: false,
+    consent_mask: 0,
+    last_rssi: -60,
+    last_hop_count: 0,
+    ...overrides,
+  };
+}
+
+/** victim_records'a satır ekler, temizliğe kaydeder ve `{id, session_id}` döndürür. */
+export async function insertVictimRow(
+  admin: SupabaseClient,
+  cleanup: Cleanup,
+  overrides: Record<string, unknown> = {},
+): Promise<{ id: string; session_id: number }> {
+  const row = victimRow(overrides);
+  cleanup.sessionIds.add(row.session_id as number);
+  const { data, error } = await admin.from('victim_records').insert(row).select('id, session_id').single();
+  if (error || !data) throw new Error(`[OSP-97] victim insert failed: ${error?.message}`);
+  cleanup.victimIds.add(data.id as string);
+  return { id: data.id as string, session_id: Number(data.session_id) };
+}
+
+/** Var olan bir kazazede için rescuer_observations satırı ekler (`id` döner). */
+export async function insertObservationRow(
+  admin: SupabaseClient,
+  sessionId: number,
+  overrides: Record<string, unknown> = {},
+): Promise<string> {
+  const payload = Buffer.from(encodeSosPayload({ ...DEFAULT_PACKET, sessionId }));
+  const { data, error } = await admin
+    .from('rescuer_observations')
+    .insert({
+      session_id: sessionId,
+      seq_num: 1,
+      raw_payload: `\\x${payload.toString('hex')}`,
+      ttl: 5,
+      hop_count: 0,
+      rssi: -60,
+      merge_status: 'created',
+      observed_at: new Date().toISOString(),
+      ...overrides,
+    })
+    .select('id')
+    .single();
+  if (error || !data) throw new Error(`[OSP-97] observation insert failed: ${error?.message}`);
+  return data.id as string;
 }
 
 // ---------------------------------------------------------------------------------------------

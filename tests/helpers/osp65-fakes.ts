@@ -6,8 +6,14 @@
 import { vi } from 'vitest';
 import type { AuthGuardDeps } from '../../src/middleware/auth.js';
 import type { AuditEntry, AuditLogStore } from '../../src/services/audit-log.js';
-import type { VictimStore } from '../../src/services/victim-store.js';
-import type { RescuerObservation, VictimRecord } from '../../src/types/database.js';
+import type { SyncBatchResult, VictimStore } from '../../src/services/victim-store.js';
+import type {
+  FieldNote,
+  RescuerObservation,
+  VictimDetail,
+  VictimRecord,
+  VictimSummary,
+} from '../../src/types/database.js';
 import { AppError } from '../../src/types/errors.js';
 
 export const USER_ID = '11111111-1111-4111-8111-111111111111';
@@ -111,15 +117,62 @@ export function fakeAuditStore(): FakeAuditStore {
   return store;
 }
 
+/** OSP-97: geçerli, tam bir victim_records satırı (session_id 0x12345678, Sprint 5 varsayılanı). */
 export function victim(overrides: Partial<VictimRecord> = {}): VictimRecord {
   return {
     id: RECORD_ID,
-    created_at: '2026-11-22T10:00:00+00:00',
+    session_id: 305419896,
+    last_seq_num: 1,
+    first_seen_at: '2026-11-22T10:00:00.000Z',
+    seq_first_seen_at: '2026-11-22T10:00:00.000Z',
+    last_seen_at: '2026-11-22T10:00:00.000Z',
+    protocol_version: 1,
+    seg_idx: 0,
+    seg_total: 1,
+    headcount: 1,
+    battery_pct: 73,
+    sos_duration_min: 0,
+    baro_pressure_raw: 65535,
+    baro_pressure: null,
+    activity_state: 'INCONCLUSIVE',
+    baro_calibrated: false,
+    consent_mask: 0,
+    blood_type: null,
+    age_group: null,
+    gender: null,
+    allergy_flags: null,
+    chronic_flags: null,
+    last_rssi: -60,
+    last_hop_count: 0,
+    suspicious_flag: false,
+    suspicious_at: null,
+    // "Veri sızmaz" kontrolleri 'trapped' metnini arar.
+    coordinator_override: { note: 'trapped under debris' },
     created_by: USER_ID,
-    payload: { note: 'trapped under debris' },
+    created_at: '2026-11-22T10:00:00+00:00',
+    updated_at: '2026-11-22T10:00:00+00:00',
     ...overrides,
   };
 }
+
+/** sync_batch_audited'in içerik karşılaştırmasına giren alanlar (ttl / hop / rssi / konum hariç). */
+const CONTENT_FIELDS = [
+  'protocol_version',
+  'seg_idx',
+  'seg_total',
+  'headcount',
+  'battery_pct',
+  'sos_duration_min',
+  'baro_pressure_raw',
+  'activity_state',
+  'baro_calibrated',
+  'consent_mask',
+  'blood_type',
+  'age_group',
+  'gender',
+  'allergy_flags',
+  'chronic_flags',
+] as const;
 
 /**
  * src/services/victim-store.ts ile aynı sözleşmeye sahip, bellekte duran VictimStore.
@@ -127,33 +180,58 @@ export function victim(overrides: Partial<VictimRecord> = {}): VictimRecord {
  * Yazma metotları gerçek SQL fonksiyonları gibi davranır: yeni durum hesaplanır, audit
  * satırı `audit` store'una yazılır ve değişiklik ANCAK audit başarılı olursa uygulanır
  * (audit hata verirse transaction geri alınmış gibi hiçbir şey değişmez).
+ *
+ * `syncBatch` SQL birleştirmesinin basitleştirilmiş kopyasıdır (created / updated / duplicate /
+ * stale / suspicious; idempotent tekrar; UNKNOWN_SESSION / ID_CONFLICT notları). Gerçek
+ * davranış entegrasyon testlerinde (yerel Supabase) doğrulanır.
  */
 export interface FakeVictimStore extends VictimStore {
   records: VictimRecord[];
   observations: RescuerObservation[];
+  notes: FieldNote[];
 }
 
 export function fakeVictimStore(
   initial: VictimRecord[] = [victim()],
   audit: AuditLogStore = fakeAuditStore(),
 ): FakeVictimStore {
-  const records = initial.map((r) => ({ ...r, payload: { ...r.payload } }));
+  const records = initial.map((r) => ({ ...r, coordinator_override: { ...r.coordinator_override } }));
   const observations: RescuerObservation[] = [];
+  const notes: FieldNote[] = [];
+  let seq = 0;
+  const nextId = () => `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`;
+
+  const summary = (r: VictimRecord): VictimSummary => {
+    const obs = observations.filter((o) => o.session_id === r.session_id);
+    return {
+      ...r,
+      observation_count: obs.length,
+      rescuer_count: new Set(obs.map((o) => o.rescuer_id)).size,
+      field_note_count: notes.filter((n) => n.session_id === r.session_id).length,
+    };
+  };
+
   return {
     records,
     observations,
+    notes,
     async listVictims() {
-      return records.map((r) => ({ ...r }));
+      return records.map(summary);
     },
-    async getVictim(id) {
+    async getVictim(id): Promise<VictimDetail | null> {
       const record = records.find((r) => r.id === id);
-      return record ? { ...record } : null;
+      if (!record) return null;
+      return {
+        ...record,
+        observations: observations.filter((o) => o.session_id === record.session_id).map((o) => ({ ...o })),
+        field_notes: notes.filter((n) => n.session_id === record.session_id).map((n) => ({ ...n })),
+      };
     },
     async overrideVictim(id, payload, actor, options = {}) {
       const record = records.find((r) => r.id === id);
       if (!record) return null;
       const merged = {
-        ...record.payload,
+        ...record.coordinator_override,
         ...payload,
         _override: { by: actor.user_id, ...(options.reason !== undefined ? { reason: options.reason } : {}) },
       };
@@ -163,19 +241,163 @@ export function fakeVictimStore(
         target_record_id: id,
         metadata: { override: true, has_reason: options.reason !== undefined },
       });
-      record.payload = merged;
+      record.coordinator_override = merged;
       return { ...record };
     },
-    async insertObservation(payload, actor): Promise<RescuerObservation> {
-      const observation = {
-        id: OBSERVATION_ID,
-        created_at: '2026-11-22T10:00:00+00:00',
-        created_by: actor.user_id,
-        payload,
-      };
-      await audit.write({ actor, action_type: 'OBSERVATION_SYNC', target_record_id: observation.id });
-      observations.push(observation);
-      return observation;
+    async syncBatch(input, actor): Promise<SyncBatchResult> {
+      // Kopya üzerinde hesapla; audit başarılı olursa uygula (tek transaction benzetimi).
+      const nextRecords = records.map((r) => ({ ...r }));
+      const newObservations: RescuerObservation[] = [];
+      const newNotes: FieldNote[] = [];
+      const result: SyncBatchResult = { observations: [], field_notes: [] };
+      const now = new Date().toISOString();
+
+      for (const o of input.observations) {
+        const p = o.packet;
+        const content = {
+          protocol_version: p.version,
+          seg_idx: p.segIdx,
+          seg_total: p.segTotal,
+          headcount: p.headcount,
+          battery_pct: p.batteryPct,
+          sos_duration_min: p.sosDurationMin,
+          baro_pressure_raw: p.baroPressureRaw,
+          activity_state: (['INCONCLUSIVE', 'DETECTED', 'NOT_DETECTED'] as const)[p.activityState],
+          baro_calibrated: p.baroCalibrated,
+          consent_mask: p.consentMask,
+          blood_type: p.bloodType,
+          age_group: p.ageGroup,
+          gender: p.gender,
+          allergy_flags: p.allergyFlags,
+          chronic_flags: p.chronicFlags,
+        };
+        const retry = [...observations, ...newObservations].some(
+          (x) =>
+            x.rescuer_id === actor.user_id &&
+            x.session_id === p.sessionId &&
+            x.seq_num === p.seqNum &&
+            x.observed_at === o.observed_at,
+        );
+        if (retry) {
+          result.observations.push({ idx: o.idx, status: 'duplicate' });
+          continue;
+        }
+        let status: SyncBatchResult['observations'][number]['status'];
+        const existing = nextRecords.find((r) => r.session_id === p.sessionId);
+        if (!existing) {
+          status = 'created';
+          nextRecords.push(
+            victim({
+              id: nextId(),
+              session_id: p.sessionId,
+              last_seq_num: p.seqNum,
+              first_seen_at: o.observed_at,
+              seq_first_seen_at: o.observed_at,
+              last_seen_at: o.observed_at,
+              ...content,
+              baro_pressure: p.baroPressureHpa,
+              last_rssi: o.rssi,
+              last_hop_count: p.hopCount,
+              coordinator_override: {},
+              created_by: actor.user_id,
+              created_at: now,
+              updated_at: now,
+            }),
+          );
+        } else if (p.seqNum > existing.last_seq_num) {
+          status = 'updated';
+          Object.assign(existing, content, {
+            last_seq_num: p.seqNum,
+            seq_first_seen_at: o.observed_at,
+            baro_pressure: p.baroPressureHpa,
+          });
+          if (o.observed_at >= existing.last_seen_at) {
+            Object.assign(existing, { last_seen_at: o.observed_at, last_rssi: o.rssi, last_hop_count: p.hopCount });
+          }
+        } else if (p.seqNum < existing.last_seq_num) {
+          status = 'stale';
+        } else if (CONTENT_FIELDS.every((f) => existing[f] === content[f])) {
+          status = 'duplicate';
+          if (o.observed_at >= existing.last_seen_at) {
+            Object.assign(existing, { last_seen_at: o.observed_at, last_rssi: o.rssi, last_hop_count: p.hopCount });
+          }
+        } else {
+          status = 'suspicious';
+          existing.suspicious_flag = true;
+          existing.suspicious_at ??= now;
+        }
+        newObservations.push({
+          id: nextId(),
+          session_id: p.sessionId,
+          seq_num: p.seqNum,
+          rescuer_id: actor.user_id,
+          device_id: actor.device_id,
+          raw_payload: o.raw_payload,
+          ttl: p.ttl,
+          hop_count: p.hopCount,
+          reported_hop_count: o.reported_hop_count,
+          rssi: o.rssi,
+          location_lat: o.location?.lat ?? null,
+          location_lon: o.location?.lon ?? null,
+          location_accuracy_m: o.location?.accuracy_m ?? null,
+          merge_status: status,
+          observed_at: o.observed_at,
+          received_at: now,
+        });
+        result.observations.push({ idx: o.idx, status });
+      }
+
+      for (const n of input.field_notes) {
+        if (!nextRecords.some((r) => r.session_id === n.session_id)) {
+          result.field_notes.push({ idx: n.idx, status: 'rejected', reason: 'UNKNOWN_SESSION' });
+          continue;
+        }
+        const existing = [...notes, ...newNotes].find((x) => x.id === n.id);
+        if (!existing) {
+          newNotes.push({ ...n, rescuer_id: actor.user_id, received_at: now });
+          result.field_notes.push({ idx: n.idx, status: 'created' });
+        } else if (
+          existing.session_id === n.session_id &&
+          existing.rescuer_id === actor.user_id &&
+          existing.note_text === n.note_text
+        ) {
+          result.field_notes.push({ idx: n.idx, status: 'duplicate' });
+        } else {
+          result.field_notes.push({ idx: n.idx, status: 'rejected', reason: 'ID_CONFLICT' });
+        }
+      }
+
+      const count = <T extends { status: string }>(items: T[]) =>
+        items.reduce<Record<string, number>>((acc, r) => ({ ...acc, [r.status]: (acc[r.status] ?? 0) + 1 }), {});
+      const obsCounts = count(result.observations);
+      const noteCounts = count(result.field_notes);
+      await audit.write({
+        actor,
+        action_type: 'OBSERVATION_SYNC',
+        target_record_id: null,
+        metadata: {
+          observations: {
+            received: input.observations.length + input.rejected.observations,
+            created: obsCounts.created ?? 0,
+            updated: obsCounts.updated ?? 0,
+            duplicate: obsCounts.duplicate ?? 0,
+            stale: obsCounts.stale ?? 0,
+            suspicious: obsCounts.suspicious ?? 0,
+            rejected: input.rejected.observations,
+          },
+          field_notes: {
+            received: input.field_notes.length + input.rejected.field_notes,
+            created: noteCounts.created ?? 0,
+            duplicate: noteCounts.duplicate ?? 0,
+            rejected: (noteCounts.rejected ?? 0) + input.rejected.field_notes,
+          },
+        },
+      });
+
+      records.splice(0, records.length, ...nextRecords);
+      observations.push(...newObservations);
+      notes.push(...newNotes);
+      return result;
     },
   };
 }

@@ -72,3 +72,57 @@ describe('OSP-67: 30-Day Retention Purge & pg_cron Migration', () => {
     expect(migrationSql).not.toMatch(/CREATE\s+TRIGGER/i);
   });
 });
+
+describe('OSP-97: purge_expired_records() redefinition (last_seen_at / observed_at)', () => {
+  const file = path.join(ROOT_DIR, 'supabase', 'migrations', '20261202120000_osp97_victim_sync_tables.sql');
+  const all = fs.readFileSync(file, 'utf8').replace(/--.*$/gm, '');
+  const start = all.search(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.purge_expired_records\(\)/i);
+  const fn = all.slice(start, all.indexOf('$$;', all.indexOf('AS $$', start)) + 3);
+
+  it('redefines the same function name with SECURITY DEFINER and an empty search_path', () => {
+    expect(start).toBeGreaterThan(-1);
+    expect(fn).toMatch(/SECURITY\s+DEFINER/i);
+    expect(fn).toMatch(/SET\s+search_path\s*=\s*''/i);
+    expect(fn).toMatch(/interval\s+'30 days'/i);
+  });
+
+  it('expires victims by last_seen_at and observations by observed_at (not created_at)', () => {
+    expect(fn).toMatch(/last_seen_at\s*<\s*v_cutoff/i);
+    expect(fn).toMatch(/observed_at\s*<\s*v_cutoff/i);
+    expect(fn).not.toMatch(/created_at\s*<\s*v_cutoff/i);
+  });
+
+  it('deletes observations and field_notes before victim_records', () => {
+    const obs = fn.search(/DELETE\s+FROM\s+public\.rescuer_observations/i);
+    const notes = fn.search(/DELETE\s+FROM\s+public\.field_notes/i);
+    const victims = fn.search(/DELETE\s+FROM\s+public\.victim_records/i);
+    expect(obs).toBeGreaterThan(-1);
+    expect(notes).toBeGreaterThan(-1);
+    expect(obs).toBeLessThan(victims);
+    expect(notes).toBeLessThan(victims);
+  });
+
+  it('keeps the summary keys (+ field_notes_deleted) and the RETENTION_PURGE audit row', () => {
+    for (const key of [
+      "'retention_days'",
+      "'cutoff_at'",
+      "'rescuer_observations_deleted'",
+      "'field_notes_deleted'",
+      "'victim_records_deleted'",
+      "'total_deleted'",
+      "'audit_log_id'",
+      "'RETENTION_PURGE'",
+    ]) {
+      expect(fn).toContain(key);
+    }
+    expect(fn).toMatch(/INSERT\s+INTO\s+public\.audit_logs/i);
+  });
+
+  it('re-issues the service_role-only grants', () => {
+    expect(all).toMatch(/REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.purge_expired_records\(\)\s+FROM\s+PUBLIC/i);
+    expect(all).toMatch(
+      /REVOKE\s+EXECUTE\s+ON\s+FUNCTION\s+public\.purge_expired_records\(\)\s+FROM\s+anon\s*,\s*authenticated/i,
+    );
+    expect(all).toMatch(/GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.purge_expired_records\(\)\s+TO\s+service_role/i);
+  });
+});

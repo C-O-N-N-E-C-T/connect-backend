@@ -11,8 +11,11 @@ import {
   type OverrideOptions,
   type VictimStore,
 } from '../src/services/victim-store.js';
+import type { SyncBatchInput } from '../src/services/victim-store.js';
 import type { AppRole, VictimRecord } from '../src/types/database.js';
 import type { AuthContext } from '../src/types/express.js';
+import { victim } from './helpers/osp65-fakes.js';
+import { DEFAULT_PACKET, packetB64 } from './helpers/sos-packet.js';
 
 // ---------------------------------------------------------------------------
 // KESİN KURAL: bu dosyadaki hiçbir test gerçek (paylaşılan) Supabase projesine gitmez.
@@ -110,16 +113,16 @@ function fakeGuardDeps(): AuthGuardDeps {
 /** Bellekte duran sahte store; her metot çağrı sayımı için vi.fn ile sarılıdır. */
 function createFakeStore() {
   const victims: VictimRecord[] = [
-    {
-      id: VICTIM_ID,
-      created_at: '2026-11-20T10:00:00+00:00',
-      created_by: USERS.rescuer.id,
-      payload: { status: 'trapped' },
-    },
+    victim({ id: VICTIM_ID, created_by: USERS.rescuer.id, coordinator_override: { status: 'trapped' } }),
   ];
   const store = {
-    listVictims: vi.fn(async () => victims.map((v) => ({ ...v }))),
-    getVictim: vi.fn(async (id: string) => victims.find((v) => v.id === id) ?? null),
+    listVictims: vi.fn(async () =>
+      victims.map((v) => ({ ...v, observation_count: 0, rescuer_count: 0, field_note_count: 0 })),
+    ),
+    getVictim: vi.fn(async (id: string) => {
+      const v = victims.find((x) => x.id === id);
+      return v ? { ...v, observations: [], field_notes: [] } : null;
+    }),
     overrideVictim: vi.fn(
       async (
         id: string,
@@ -129,19 +132,17 @@ function createFakeStore() {
       ) => {
         const victim = victims.find((v) => v.id === id);
         if (!victim) return null;
-        victim.payload = {
-          ...victim.payload,
+        victim.coordinator_override = {
+          ...victim.coordinator_override,
           ...payload,
           _override: { by: actor.user_id, ...(options.reason ? { reason: options.reason } : {}) },
         };
         return { ...victim };
       },
     ),
-    insertObservation: vi.fn(async (payload: Record<string, unknown>, actor: AuthContext) => ({
-      id: '77777777-7777-4777-8777-777777777777',
-      created_at: '2026-11-22T10:00:00+00:00',
-      created_by: actor.user_id,
-      payload,
+    syncBatch: vi.fn(async (input: SyncBatchInput, _actor: AuthContext) => ({
+      observations: input.observations.map((o) => ({ idx: o.idx, status: 'created' as const })),
+      field_notes: input.field_notes.map((n) => ({ idx: n.idx, status: 'created' as const })),
     })),
   } satisfies VictimStore;
   return store;
@@ -205,15 +206,22 @@ interface Endpoint {
   storeMethod: StoreMethod | null;
 }
 
+// OSP-97: geçerli bir /sync batch'i (tek gözlem). observed_at istek anında "şimdi"ye yakın olmalı.
+const syncBody = () => ({
+  observations: [{ raw_payload: packetB64(), rssi: -70, observed_at: new Date().toISOString() }],
+});
+
 const ENDPOINTS: readonly Endpoint[] = [
   {
     name: 'POST /sync',
     method: 'post',
     path: '/api/v1/sync',
-    body: { payload: { note: 'voice heard' } },
+    get body() {
+      return syncBody();
+    },
     allowed: ['rescuer'],
-    successStatus: 201,
-    storeMethod: 'insertObservation',
+    successStatus: 200,
+    storeMethod: 'syncBatch',
   },
   {
     name: 'GET /victims',
@@ -256,7 +264,7 @@ const STORE_METHODS: readonly StoreMethod[] = [
   'listVictims',
   'getVictim',
   'overrideVictim',
-  'insertObservation',
+  'syncBatch',
 ];
 
 function send(
@@ -376,14 +384,29 @@ describe('OSP-62: kabul kriterleri', () => {
 });
 
 describe('OSP-62: yanıt içerikleri ve kimlik bağlama', () => {
-  it('POST /sync created_by = req.auth.user_id (gövdeden değil)', async () => {
+  it('POST /sync: syncBatch actor = req.auth (gövdeden değil); paket sunucuda çözülür', async () => {
     const res = await send(ENDPOINTS[0]!, 'rescuer');
-    expect(res.status).toBe(201);
-    expect(store.insertObservation).toHaveBeenCalledWith(
-      { note: 'voice heard' },
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ observations: [{ status: 'created' }], field_notes: [] });
+    expect(store.syncBatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        observations: [
+          expect.objectContaining({
+            idx: 0,
+            packet: expect.objectContaining({ sessionId: DEFAULT_PACKET.sessionId, seqNum: 1 }),
+          }),
+        ],
+        field_notes: [],
+        rejected: { observations: 0, field_notes: 0 },
+      }),
       expect.objectContaining({ user_id: USERS.rescuer.id, role: 'rescuer' }),
     );
-    expect(res.body.observation.created_by).toBe(USERS.rescuer.id);
+  });
+
+  it('POST /sync: gövdeden rescuer_id enjekte edilemez (bilinmeyen alan -> 400)', async () => {
+    const body = { ...syncBody(), rescuer_id: USERS.coordinator.id };
+    expectError(await send({ method: 'post', path: '/api/v1/sync', body }, 'rescuer'), 400, 'VALIDATION_ERROR');
+    expectNoStoreCalls();
   });
 
   it('PATCH override actor = koordinatörün user_id\'si, yanıt güncel kayıt', async () => {
@@ -395,8 +418,8 @@ describe('OSP-62: yanıt içerikleri ve kimlik bağlama', () => {
       expect.objectContaining({ user_id: USERS.coordinator.id, role: 'coordinator' }),
       { reason: 'field confirmation' },
     );
-    expect(res.body.victim.payload.status).toBe('rescued');
-    expect(res.body.victim.payload._override.reason).toBe('field confirmation');
+    expect(res.body.victim.coordinator_override.status).toBe('rescued');
+    expect(res.body.victim.coordinator_override._override.reason).toBe('field confirmation');
   });
 
   it.each([
@@ -463,8 +486,9 @@ describe('OSP-62: doğrulama hataları', () => {
   });
 
   it.each([
-    ['payload yok', {}],
-    ['payload string', { payload: 'x' }],
+    ['boş gövde', {}],
+    ['eski stub gövdesi', { payload: 'x' }],
+    ['observations string', { observations: 'x' }],
   ])('POST /sync %s -> 400', async (_label, body) => {
     expectError(await send({ method: 'post', path: '/api/v1/sync', body }, 'rescuer'), 400, 'VALIDATION_ERROR');
     expectNoStoreCalls();
@@ -531,26 +555,120 @@ describe('OSP-62: createSupabaseVictimStore (sahte client, ağ yok)', () => {
     session_id: USERS.coordinator.session,
   };
 
-  it('insertObservation gözlemi + audit satırını tek RPC ile yazar (created_by = actor)', async () => {
-    const row = { id: 'x', created_at: 't', created_by: USERS.rescuer.id, payload: { a: 1 } };
-    const { client, calls } = fakeClient({ data: row, error: null });
-    await expect(createSupabaseVictimStore(client).insertObservation({ a: 1 }, RESCUER)).resolves.toEqual(row);
+  const SYNC_INPUT: SyncBatchInput = {
+    observations: [
+      {
+        idx: 1,
+        raw_payload: packetB64(),
+        packet: { ...DEFAULT_PACKET, baroPressureHpa: null },
+        rssi: -70,
+        reported_hop_count: null,
+        observed_at: '2026-11-22T10:00:00.000Z',
+        location: { lat: 41, lon: 29, accuracy_m: 5 },
+      },
+    ],
+    field_notes: [
+      {
+        idx: 0,
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        session_id: DEFAULT_PACKET.sessionId,
+        note_text: 'voice heard',
+        created_at: '2026-11-22T10:00:00.000Z',
+      },
+    ],
+    rejected: { observations: 1, field_notes: 0 },
+  };
+
+  it('syncBatch tüm batch + audit için TEK RPC çağırır (actor = req.auth, alanlar paketten)', async () => {
+    const { client, calls } = fakeClient({
+      data: {
+        batch_id: 'b',
+        observations: [{ idx: 1, status: 'created', victim_id: VICTIM_ID }],
+        field_notes: [{ idx: 0, status: 'created', victim_id: VICTIM_ID }],
+      },
+      error: null,
+    });
+    await expect(createSupabaseVictimStore(client).syncBatch(SYNC_INPUT, RESCUER)).resolves.toEqual({
+      observations: [{ idx: 1, status: 'created' }],
+      field_notes: [{ idx: 0, status: 'created' }],
+    });
     expect(calls).toEqual([
       [
         'rpc',
-        'sync_observation_audited',
+        'sync_batch_audited',
         {
           p_actor_user_id: USERS.rescuer.id,
           p_actor_role: 'rescuer',
           p_device_id: USERS.rescuer.device,
-          p_payload: { a: 1 },
+          p_observations: [
+            {
+              idx: 1,
+              raw_payload: packetB64(),
+              session_id: DEFAULT_PACKET.sessionId,
+              seq_num: 1,
+              protocol_version: 1,
+              seg_idx: 0,
+              seg_total: 1,
+              ttl: 5,
+              hop_count: 0,
+              headcount: 1,
+              battery_pct: 73,
+              sos_duration_min: 0,
+              baro_pressure_raw: 65535,
+              activity_state: 'INCONCLUSIVE',
+              baro_calibrated: false,
+              consent_mask: 0,
+              blood_type: null,
+              age_group: null,
+              gender: null,
+              allergy_flags: null,
+              chronic_flags: null,
+              rssi: -70,
+              reported_hop_count: null,
+              observed_at: '2026-11-22T10:00:00.000Z',
+              location_lat: 41,
+              location_lon: 29,
+              location_accuracy_m: 5,
+            },
+          ],
+          p_field_notes: [
+            {
+              idx: 0,
+              id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+              session_id: DEFAULT_PACKET.sessionId,
+              note_text: 'voice heard',
+              created_at: '2026-11-22T10:00:00.000Z',
+            },
+          ],
+          p_rejected_observations: 1,
+          p_rejected_field_notes: 0,
         },
       ],
     ]);
   });
 
+  it.each([
+    ['null', null],
+    ['dizi yok', { observations: [] }],
+    ['eksik sonuç', { observations: [], field_notes: [{ idx: 0, status: 'created' }] }],
+    [
+      'bilinmeyen durum',
+      { observations: [{ idx: 1, status: 'merged' }], field_notes: [{ idx: 0, status: 'created' }] },
+    ],
+    [
+      'yanlış idx',
+      { observations: [{ idx: 7, status: 'created' }], field_notes: [{ idx: 0, status: 'created' }] },
+    ],
+  ])('syncBatch: bozuk RPC cevabı (%s) -> 500', async (_label, data) => {
+    const { client } = fakeClient({ data, error: null });
+    await expect(createSupabaseVictimStore(client).syncBatch(SYNC_INPUT, RESCUER)).rejects.toMatchObject({
+      statusCode: 500,
+      errorCode: 'INTERNAL_ERROR',
+    });
+  });
+
   it('overrideVictim tek RPC çağırır; reason verilmezse p_reason = null', async () => {
-    const updated = { id: VICTIM_ID, created_at: 't', created_by: null, payload: { a: 1, b: 2 } };
+    const updated = victim({ id: VICTIM_ID, coordinator_override: { a: 1, b: 2 } });
     const withReason = fakeClient({ data: updated, error: null });
     await expect(
       createSupabaseVictimStore(withReason.client).overrideVictim(VICTIM_ID, { b: 2 }, COORDINATOR, {
@@ -583,7 +701,9 @@ describe('OSP-62: createSupabaseVictimStore (sahte client, ağ yok)', () => {
   });
 
   it.each([
-    ['insertObservation', (s: VictimStore) => s.insertObservation({ a: 1 }, RESCUER)],
+    ['syncBatch', (s: VictimStore) => s.syncBatch(SYNC_INPUT, RESCUER)],
+    ['listVictims', (s: VictimStore) => s.listVictims()],
+    ['getVictim', (s: VictimStore) => s.getVictim(VICTIM_ID)],
     ['overrideVictim', (s: VictimStore) => s.overrideVictim(VICTIM_ID, { b: 2 }, COORDINATOR)],
   ] as const)('%s: RPC hatası (ör. audit insert başarısız) ayrıntı sızdırmadan 500 olur', async (_n, call) => {
     const { client } = fakeClient({ data: null, error: { message: 'audit_logs secret detail' } });
@@ -594,11 +714,16 @@ describe('OSP-62: createSupabaseVictimStore (sahte client, ağ yok)', () => {
     });
   });
 
-  it('getVictim id ile filtreler; yoksa null', async () => {
+  it('getVictim get_victim_detail RPC çağırır; yoksa null', async () => {
     const { client, calls } = fakeClient({ data: null, error: null });
     await expect(createSupabaseVictimStore(client).getVictim(VICTIM_ID)).resolves.toBeNull();
-    expect(calls).toContainEqual(['from', 'victim_records']);
-    expect(calls).toContainEqual(['eq', 'id', VICTIM_ID]);
+    expect(calls).toEqual([['rpc', 'get_victim_detail', { p_victim_id: VICTIM_ID }]]);
+  });
+
+  it('listVictims list_victims RPC çağırır (en çok 100)', async () => {
+    const { client, calls } = fakeClient({ data: [], error: null });
+    await expect(createSupabaseVictimStore(client).listVictims()).resolves.toEqual([]);
+    expect(calls).toEqual([['rpc', 'list_victims', { p_limit: 100 }]]);
   });
 
   it('Supabase hatası ayrıntı sızdırmadan 500 INTERNAL_ERROR olur', async () => {

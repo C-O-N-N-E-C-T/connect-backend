@@ -22,7 +22,9 @@ import { defaultAuditLogStore, type AuditEntry, type AuditLogStore } from './aud
  * | GET   /victims                | list(req, { result_count })      | TEK VICTIM_LIST_VIEW (özet)    |
  * | GET   /victims/:id            | view(req, id)                    | VICTIM_VIEW + hedef id         |
  * | PATCH /victims/:id/override   | store.overrideVictim (tek tx)    | VICTIM_UPDATE + `has_reason`   |
- * | POST  /sync                   | store.insertObservation (tek tx) | OBSERVATION_SYNC + hedef id    |
+ * | POST  /sync                   | store.syncBatch (tek tx)         | OBSERVATION_SYNC: batch özeti  |
+ * |                               |                                  | (hedef NULL) + kazazede başına |
+ * |                               |                                  | bir satır (hedef victim id)    |
  *
  * Başarılı her istek "audit edildi" olarak işaretlenir; `requireVictimAudit`
  * (src/middleware/victim-audit-enforcer.ts) bu path'lerde işaretsiz her 2xx cevabı engeller.
@@ -37,7 +39,7 @@ export interface VictimAudit {
   list(req: Request, summary: VictimListSummary): Promise<void>;
   view(req: Request, victimId: string): Promise<void>;
   /**
-   * Store audit satırını yazımla aynı transaction'da yazdı (overrideVictim / insertObservation);
+   * Store audit satırını yazımla aynı transaction'da yazdı (overrideVictim / syncBatch);
    * isteği "audit edildi" olarak işaretler. Yalnızca store başarıyla döndükten sonra çağrılır.
    */
   recordedByStore(req: Request): void;
