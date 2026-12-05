@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
-## [0.4.0] - 2026-12-03
+## [0.4.0] - 2026-12-05
 
 First tagged release (Jira OSP-94, VCTL-2). The same version is tagged in connect-web and connect-mobile.
 
