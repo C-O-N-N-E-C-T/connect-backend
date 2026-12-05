@@ -10,10 +10,12 @@ import {
   createPublicApiRouter,
   jsonBody,
 } from './routes/api-v1.js';
+import { createDocsRouter } from './routes/docs.js';
 import { defaultSessionStore, type SessionStore } from './services/session-store.js';
 import type { AuditLogStore } from './services/audit-log.js';
 import type { AdminStore, AuthAdminPort } from './services/admin-store.js';
 import type { VictimStore } from './services/victim-store.js';
+import type { HealthResponse } from './schemas/responses.js';
 import { AppError, type ErrorResponsePayload } from './types/errors.js';
 
 /** Test seams only; production calls `createApp()` without options. */
@@ -70,8 +72,13 @@ export function createApp(options: AppOptions = {}) {
     res.status(200).json({
       status: 'ok',
       service: 'connect-backend',
-    });
+    } satisfies HealthResponse);
   });
+
+  // OSP-96: /docs (Swagger UI) and /openapi.json, outside production only (the router checks
+  // NODE_ENV per request; production falls through to the 404 below). Before /api/v1, so the
+  // docs never reach the auth guard or the rate limiter. See src/routes/docs.ts.
+  app.use(createDocsRouter());
 
   // ---------------------------------------------------------------------------------------
   // /api/v1 — order matters:
@@ -81,7 +88,9 @@ export function createApp(options: AppOptions = {}) {
   //   3. auth guard (OSP-61), then JSON body parsing, then the PROTECTED router.
   // Every /api/v1 request that is not an exact public route hits the guard, so unknown
   // /api/v1 paths answer 401 to unauthenticated callers. New endpoints go into
-  // routes/api-v1.ts (createProtectedApiRouter), never directly on `app`.
+  // routes/api-v1.ts (createProtectedApiRouter), never directly on `app` (the only exceptions
+  // are /health and the OSP-96 docs above, which are not part of the API), and need an entry in
+  // src/openapi/operations.ts (the OSP-96 tests fail otherwise).
   // ---------------------------------------------------------------------------------------
   // One guard instance shared by the public router and the protected mount.
   const auth = options.authGuardDeps ? createAuthGuard(options.authGuardDeps) : defaultAuthGuard;

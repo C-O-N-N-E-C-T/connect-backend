@@ -41,7 +41,7 @@ Node.js + Express + TypeScript backend API and Supabase CLI migrations for the *
 
 | Variable | Local (`development`) | Render (`production`) | Purpose |
 | --- | --- | --- | --- |
-| `NODE_ENV` | `development` | `production` | Enables HTTPS enforcement (`426 HTTPS_REQUIRED` for plain HTTP) and hides internal error details. |
+| `NODE_ENV` | `development` | `production` | Enables HTTPS enforcement (`426 HTTPS_REQUIRED` for plain HTTP), hides internal error details and disables `/docs` and `/openapi.json` (`404`). |
 | `PORT` | `3000` | Set by Render | HTTP port the server listens on. |
 | `CORS_ORIGIN` | `http://localhost:5173` | Web Coordination Dashboard URL | The only origin allowed by CORS. |
 | `TRUST_PROXY` | `0` | `1` | Number of reverse-proxy hops in front of the app. Needed so HTTPS detection and per-IP rate limiting see the real client. Leave `0` when no proxy is present. |
@@ -79,6 +79,19 @@ All of these require a token whose user has `role = 'administrator'`. Other role
 | `GET /api/v1/admin/audit-logs` | Filter by `action_type`, `actor_user_id`, `target_record_id`, `from`, `to`; paged. |
 
 Design, database functions and the manual verification steps: [docs/osp-66-admin-api.md](docs/osp-66-admin-api.md).
+
+## API Documentation (OSP-96)
+
+Outside production (`NODE_ENV` other than `production`), the server publishes its OpenAPI 3.0 document and Swagger UI:
+
+| Path | Content |
+| --- | --- |
+| `/docs` | Swagger UI. Use **Authorize** with a Supabase access token, then call `POST /api/v1/auth/session` before any other protected endpoint. |
+| `/openapi.json` | OpenAPI 3.0.3 document: all endpoints, request and response schemas, roles and error codes. |
+
+In production both answer `404`. To get the document without running the server: `npm run openapi:export -- openapi.json`.
+
+The document is generated from the same Zod schemas the routes validate with, and tests compare it with the registered routes and real responses. Details and maintenance rules: [docs/osp-96-openapi.md](docs/osp-96-openapi.md).
 
 ## Deployment (Render)
 
@@ -124,3 +137,4 @@ Design, database functions and the manual verification steps: [docs/osp-66-admin
 - [Changelog (CHANGELOG.md)](./CHANGELOG.md)
 - [OSP-68 integration tests (docs/osp-68-verification.md)](./docs/osp-68-verification.md)
 - [OSP-97 sync and victim tables (docs/osp-97-sync.md)](./docs/osp-97-sync.md)
+- [OSP-96 OpenAPI document and Swagger UI (docs/osp-96-openapi.md)](./docs/osp-96-openapi.md)

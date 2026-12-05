@@ -1,6 +1,7 @@
 import type { Request, RequestHandler, Response } from 'express';
 import type { AuthGuard, VerifiedClaims } from '../middleware/auth.js';
 import { sessionRequestSchema } from '../schemas/auth-session.js';
+import type { MeResponse } from '../schemas/responses.js';
 import { buildOfflineMissionGrant, type OfflineMissionGrant } from '../services/offline-grant.js';
 import type { SessionStore } from '../services/session-store.js';
 import type { AppRole } from '../types/database.js';
@@ -162,6 +163,10 @@ export function createMeHandler(): RequestHandler {
     if (!auth) throw new AppError(500, 'INTERNAL_ERROR', 'An unexpected internal server error occurred.');
 
     res.set('Cache-Control', 'no-store');
-    res.status(200).json({ user_id: auth.user_id, role: auth.role, device_id: auth.device_id });
+    res.status(200).json({
+      user_id: auth.user_id,
+      role: auth.role,
+      device_id: auth.device_id,
+    } satisfies MeResponse);
   };
 }
