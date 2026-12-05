@@ -6,6 +6,7 @@ import express, {
   type Response,
 } from 'express';
 import type { AuthGuard } from '../middleware/auth.js';
+import type { ApiHealthResponse } from '../schemas/responses.js';
 import type { AuditLogStore } from '../services/audit-log.js';
 import { defaultAdminStore, defaultAuthAdmin, type AdminStore, type AuthAdminPort } from '../services/admin-store.js';
 import { defaultSessionStore, type SessionStore } from '../services/session-store.js';
@@ -73,7 +74,7 @@ export function createPublicApiRouter(auth: AuthGuard, sessionStore: SessionStor
       status: 'ok',
       service: 'connect-backend',
       version: 'v1',
-    });
+    } satisfies ApiHealthResponse);
   });
 
   // OSP-60: session binding. The guard does not run here, so the handler verifies the caller

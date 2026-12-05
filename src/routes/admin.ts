@@ -9,6 +9,15 @@ import {
   listUsersQuerySchema,
   userIdParamSchema,
 } from '../schemas/admin.js';
+import type {
+  AdminDeviceListResponse,
+  AdminUserListResponse,
+  AuditLogListResponse,
+  CreateUserResponse,
+  RevokeDeviceResponse,
+  UserDisabledResponse,
+  UserReactivatedResponse,
+} from '../schemas/responses.js';
 import type { AdminStore, AuthAdminPort } from '../services/admin-store.js';
 import type { AuthContext } from '../types/express.js';
 import { AppError } from '../types/errors.js';
@@ -73,7 +82,9 @@ export function registerAdminRoutes(router: Router, deps: AdminRouteDeps): void 
   router.get('/admin/users', noStore, async (req: Request, res: Response) => {
     const query = parseWith(listUsersQuerySchema, req.query, invalidQueryError);
     const users = await store.listUsers(query.limit, query.offset);
-    res.status(200).json({ users, limit: query.limit, offset: query.offset });
+    res
+      .status(200)
+      .json({ users, limit: query.limit, offset: query.offset } satisfies AdminUserListResponse);
   });
 
   router.post('/admin/users', noStore, async (req: Request, res: Response) => {
@@ -113,14 +124,14 @@ export function registerAdminRoutes(router: Router, deps: AdminRouteDeps): void 
         role: body.role,
         is_active: true,
       },
-    });
+    } satisfies CreateUserResponse);
   });
 
   router.get('/admin/users/:id/devices', noStore, async (req: Request, res: Response) => {
     const userId = parseWith(userIdParamSchema, req.params.id, invalidIdError);
     if (!(await store.findUserProfile(userId))) throw userNotFoundError();
     const devices = await store.listDevices(userId);
-    res.status(200).json({ devices });
+    res.status(200).json({ devices } satisfies AdminDeviceListResponse);
   });
 
   router.post(
@@ -134,7 +145,11 @@ export function registerAdminRoutes(router: Router, deps: AdminRouteDeps): void 
       const status = await store.revokeDevice({ actor, user_id: userId, device_id: deviceId });
       if (status === 'NOT_FOUND') throw deviceNotFoundError();
 
-      res.status(200).json({ device_id: deviceId, is_device_revoked: true, status });
+      res.status(200).json({
+        device_id: deviceId,
+        is_device_revoked: true,
+        status,
+      } satisfies RevokeDeviceResponse);
     },
   );
 
@@ -152,7 +167,7 @@ export function registerAdminRoutes(router: Router, deps: AdminRouteDeps): void 
 
     await authAdmin.banUser(userId);
 
-    res.status(200).json({ user: { id: userId, is_active: false } });
+    res.status(200).json({ user: { id: userId, is_active: false } } satisfies UserDisabledResponse);
   });
 
   router.post('/admin/users/:id/reactivate', noStore, async (req: Request, res: Response) => {
@@ -164,12 +179,16 @@ export function registerAdminRoutes(router: Router, deps: AdminRouteDeps): void 
 
     await authAdmin.unbanUser(userId);
 
-    res.status(200).json({ user: { id: userId, is_active: true } });
+    res
+      .status(200)
+      .json({ user: { id: userId, is_active: true } } satisfies UserReactivatedResponse);
   });
 
   router.get('/admin/audit-logs', noStore, async (req: Request, res: Response) => {
     const query = parseWith(auditLogsQuerySchema, req.query, invalidQueryError);
     const logs = await store.listAuditLogs(query);
-    res.status(200).json({ logs, limit: query.limit, offset: query.offset });
+    res
+      .status(200)
+      .json({ logs, limit: query.limit, offset: query.offset } satisfies AuditLogListResponse);
   });
 }

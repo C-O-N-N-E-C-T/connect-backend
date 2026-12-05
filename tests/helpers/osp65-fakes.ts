@@ -354,7 +354,9 @@ export function fakeVictimStore(
         }
         const existing = [...notes, ...newNotes].find((x) => x.id === n.id);
         if (!existing) {
-          newNotes.push({ ...n, rescuer_id: actor.user_id, received_at: now });
+          // `idx` yalnızca istekteki sıra; field_notes sütunu değil (OSP-96: katı yanıt şemaları).
+          const { idx: _idx, ...note } = n;
+          newNotes.push({ ...note, rescuer_id: actor.user_id, received_at: now });
           result.field_notes.push({ idx: n.idx, status: 'created' });
         } else if (
           existing.session_id === n.session_id &&

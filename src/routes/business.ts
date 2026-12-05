@@ -9,6 +9,12 @@ import {
   victimIdParamSchema,
   victimOverrideBodySchema,
 } from '../schemas/business.js';
+import type {
+  AssignmentStubResponse,
+  VictimDetailResponse,
+  VictimListResponse,
+  VictimOverrideResponse,
+} from '../schemas/responses.js';
 import { mergeSyncResults, prepareSyncBatch } from '../services/sync-batch.js';
 import { victimAudit, type VictimAudit } from '../services/victim-audit.js';
 import type { VictimStore } from '../services/victim-store.js';
@@ -111,7 +117,7 @@ export function registerBusinessRoutes(
       const victims = await store.listVictims();
       // Liste için TEK bir özet satırı (kayıt başına bir satır değil).
       await audit.list(req, { result_count: victims.length });
-      res.status(200).json({ victims });
+      res.status(200).json({ victims } satisfies VictimListResponse);
     },
   );
 
@@ -124,7 +130,7 @@ export function registerBusinessRoutes(
       const victim = await store.getVictim(id);
       if (!victim) throw victimNotFoundError();
       await audit.view(req, victim.id);
-      res.status(200).json({ victim });
+      res.status(200).json({ victim } satisfies VictimDetailResponse);
     },
   );
 
@@ -143,7 +149,7 @@ export function registerBusinessRoutes(
       });
       if (!victim) throw victimNotFoundError();
       audit.recordedByStore(req);
-      res.status(200).json({ victim });
+      res.status(200).json({ victim } satisfies VictimOverrideResponse);
     },
   );
 
@@ -155,6 +161,6 @@ export function registerBusinessRoutes(
       stub: true,
       persisted: false,
       assignment: { ...body, assigned_by: auth.user_id },
-    });
+    } satisfies AssignmentStubResponse);
   });
 }

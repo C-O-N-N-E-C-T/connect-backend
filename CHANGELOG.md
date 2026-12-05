@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- OSP-96: OpenAPI 3.0.3 document at `/openapi.json` and Swagger UI at `/docs`, both disabled in production. Generated from the route Zod schemas plus new response schemas (`src/schemas/responses.ts`); `npm run openapi:export` writes it without starting the server.
+- OSP-96: tests that validate the document, compare it with the registered routes, check real responses against it and cover the remaining request schemas.
+
+### Changed
+- `ErrorCode` is derived from the new `ERROR_CODES` list (no change to the codes).
+- Route response literals are checked against the response schemas with `satisfies` (type-only, no runtime change).
+
 ## [0.4.0] - 2026-12-05
 
 First tagged release (Jira OSP-94, VCTL-2). The same version is tagged in connect-web and connect-mobile.
@@ -26,4 +36,5 @@ First tagged release (Jira OSP-94, VCTL-2). The same version is tagged in connec
 ### Changed
 - `package.json` version 0.1.0 → 0.4.0.
 
+[Unreleased]: https://github.com/C-O-N-N-E-C-T/connect-backend/compare/v0.4.0...HEAD
 [0.4.0]: https://github.com/C-O-N-N-E-C-T/connect-backend/releases/tag/v0.4.0
