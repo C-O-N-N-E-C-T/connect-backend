@@ -31,7 +31,10 @@ Node.js + Express + TypeScript backend API and Supabase CLI migrations for the *
 5. **Run tests & typecheck:**
    ```bash
    npm run typecheck
-   npm test
+   npm test                    # unit tests (no network, no Docker)
+   npx supabase start          # Docker must be running
+   npm run test:integration    # Supertest API integration tests against the local stack
+   npx supabase stop
    ```
 
 ## Environment Variables
@@ -92,6 +95,32 @@ Design, database functions and the manual verification steps: [docs/osp-66-admin
    curl -I https://<your-service>.onrender.com/api/v1/health
    ```
 
+## Continuous Integration (OSP-94)
+
+`.github/workflows/ci.yml` runs on every pull request to `main`, on every push to `main`, and on manual dispatch. It uses no repository secrets.
+
+| Job | Steps | Needs |
+| --- | --- | --- |
+| `unit` | `npm ci` → `npm run typecheck` → `npm run build` → `npm test` | none |
+| `integration` | `npm ci` → `npx supabase start` → `npm run test:integration` → `npx supabase stop --no-backup` (always runs) | `unit` |
+
+### Test strategy
+
+- **Unit tests (`npm test`, `tests/*.test.ts`)** use fakes and in-memory stores (`tests/helpers/osp6*-fakes.ts`). They make no network or database calls. Under Vitest, `src/config/env.ts` uses built-in placeholder values for the Supabase variables, so there is no `.env` and no CI secret. SQL migrations are checked as text here.
+- **API integration tests (`npm run test:integration`, `tests/integration/**`)** use Supertest against the real Express app, running in the same process. The app talks to a real **local Docker Supabase** (Postgres with all `supabase/migrations`, GoTrue, PostgREST). The CI job starts this stack with the pinned Supabase CLI from `devDependencies`.
+  - **Why not mocks:** RLS, the audit-log triggers, the custom access token hook, the session binding and the retention purge only run inside the real Postgres/GoTrue. Mocking them would test nothing.
+  - **Why not a plain `services: postgres` container:** the tests also need GoTrue and PostgREST.
+- **Safety:** keys are read from `npx supabase status`, never from `.env` or secrets. A guard refuses to run if the API or DB host is not `127.0.0.1`/`localhost`. Details: [docs/osp-68-verification.md](docs/osp-68-verification.md).
+
+## Releases and Versioning
+
+- Versions follow [Semantic Versioning](https://semver.org/). Tags are annotated, use the form `vMAJOR.MINOR.PATCH`, and point at a commit on `main` that passed CI.
+- `package.json` `version` matches the latest tag. Every tag gets a GitHub Release and an entry in [CHANGELOG.md](CHANGELOG.md).
+- `v0.4.0` is the first tag. It is shared by `connect-backend`, `connect-web` and `connect-mobile` (Jira OSP-94 / VCTL-2). Earlier work was not tagged.
+
 ## Documentation
 - [Supabase Project & Auth Settings (`docs/supabase-settings.md`)](./docs/supabase-settings.md)
 - [Deny-by-default RLS and table privileges, OSP-63 (`docs/osp-63-rls.md`)](./docs/osp-63-rls.md)
+- [Changelog (CHANGELOG.md)](./CHANGELOG.md)
+- [OSP-68 integration tests (docs/osp-68-verification.md)](./docs/osp-68-verification.md)
+- [OSP-97 sync and victim tables (docs/osp-97-sync.md)](./docs/osp-97-sync.md)

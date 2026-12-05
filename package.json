@@ -1,6 +1,6 @@
 {
   "name": "connect-backend",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "description": "CONNECT — Offline-first earthquake search-and-rescue backend API & Supabase Auth integration (Epic E10)",
   "private": true,
   "type": "module",
