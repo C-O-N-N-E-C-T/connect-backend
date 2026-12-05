@@ -3,6 +3,9 @@
   "version": "0.4.0",
   "description": "CONNECT — Offline-first earthquake search-and-rescue backend API & Supabase Auth integration (Epic E10)",
   "private": true,
+  "scarfSettings": {
+    "enabled": false
+  },
   "type": "module",
   "engines": {
     "node": ">=24.0.0"
