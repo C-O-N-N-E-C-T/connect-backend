@@ -1,0 +1,12 @@
+# OSP-95: allowlist. Only what the image build needs enters the Docker build context.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!tsconfig.build.json
+!src
+# Defence in depth: never send env files or keys, even if one appears under src/.
+**/.env
+**/.env.*
+**/*.pem
+**/*.key

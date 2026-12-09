@@ -39,17 +39,17 @@ Node.js + Express + TypeScript backend API and Supabase CLI migrations for the *
 
 ## Environment Variables
 
-| Variable | Local (`development`) | Render (`production`) | Purpose |
-| --- | --- | --- | --- |
-| `NODE_ENV` | `development` | `production` | Enables HTTPS enforcement (`426 HTTPS_REQUIRED` for plain HTTP), hides internal error details and disables `/docs` and `/openapi.json` (`404`). |
-| `PORT` | `3000` | Set by Render | HTTP port the server listens on. |
-| `CORS_ORIGIN` | `http://localhost:5173` | Web Coordination Dashboard URL | The only origin allowed by CORS. |
-| `TRUST_PROXY` | `0` | `1` | Number of reverse-proxy hops in front of the app. Needed so HTTPS detection and per-IP rate limiting see the real client. Leave `0` when no proxy is present. |
-| `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL` | Local/dev project | Production project | Supabase and database connection. Never expose the service role key to clients. |
+| Variable | Local (`development`) | Docker compose (`backend` / `backend-prod`) | Render (`production`) | Purpose |
+| --- | --- | --- | --- | --- |
+| `NODE_ENV` | `development` | `development` / `production` | `production` | Enables HTTPS enforcement (`426 HTTPS_REQUIRED` for plain HTTP), hides internal error details and disables `/docs` and `/openapi.json` (`404`). |
+| `PORT` | `3000` | `3000` (inside the container) | Injected by Render (`10000`); do not set | HTTP port the server listens on. |
+| `CORS_ORIGIN` | `http://localhost:5173` | `http://localhost:5173` | Web Coordination Dashboard URL | The only origin allowed by CORS. |
+| `TRUST_PROXY` | `0` | `0` / `1` | `1` | Number of reverse-proxy hops in front of the app. Needed so HTTPS detection and per-IP rate limiting see the real client. Leave `0` when no proxy is present. |
+| `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL` | Local/dev project | `host.docker.internal` URLs (set in `docker-compose.yml`); keys from the gitignored `.env.docker` | Production project | Supabase and database connection. Never expose the service role key to clients. |
 
 ## Security Behavior
 
-- **HTTPS (NFR-SEC-02, AC-19):** In production, plain HTTP requests are rejected with `426 Upgrade Required`. TLS is terminated by Render, not by the app.
+- **HTTPS (NFR-SEC-02, AC-19):** In production, plain HTTP requests are rejected with `426 Upgrade Required`. TLS is terminated by Render, not by the app. On Render, a plain `http://` request is redirected to HTTPS by Render's edge (301 expected) before it reaches the app, so the 426 applies to requests that reach the app with `X-Forwarded-Proto: http`. That case is checked locally with the `backend-prod` compose service (see [Docker](#docker-local-osp-95)).
 - **HSTS:** Responses include `Strict-Transport-Security` with a one-year max-age and `includeSubDomains`.
 - **CORS:** Only `CORS_ORIGIN` receives an `Access-Control-Allow-Origin` header.
 - **Rate limiting:** `/api/v1/auth/*` allows 10 requests per minute per client IP. Exceeding it returns `429 RATE_LIMITED`. The counter is in memory, so it applies per running instance. Exception: `GET /api/v1/auth/me` (OSP-70 dashboard session check) is not counted.
@@ -93,20 +93,88 @@ In production both answer `404`. To get the document without running the server:
 
 The document is generated from the same Zod schemas the routes validate with, and tests compare it with the registered routes and real responses. Details and maintenance rules: [docs/osp-96-openapi.md](docs/osp-96-openapi.md).
 
+## Docker (local, OSP-95)
+
+`docker-compose.yml` runs the backend and the web dashboard in separate containers. The database tier is the local Supabase stack, which runs in its own containers:
+
+```
+browser (host) -> web       http://localhost:5173   nginx + static SPA      (service: web)
+               -> backend   http://localhost:3000   Express API             (service: backend)
+               -> Supabase  http://127.0.0.1:54321  Kong/GoTrue/PostgREST   (Supabase CLI)
+backend container -> Supabase via host.docker.internal:54321 (API) / :54322 (Postgres)
+```
+
+**Prerequisites:** Docker running, and `connect-web` checked out next to this repository (`../connect-web`). Ports 3000 and 5173 must be free, so stop `npm run dev` in either repo first.
+
+1. Start the database tier:
+   ```bash
+   npx supabase start
+   ```
+2. Generate `.env.docker` once. It holds the local Supabase keys, is gitignored and never enters an image:
+   ```bash
+   { echo 'CONNECT_DOCKER_ENV=1'; npx supabase status -o env \
+       --override-name auth.anon_key=SUPABASE_ANON_KEY \
+       --override-name auth.service_role_key=SUPABASE_SERVICE_ROLE_KEY 2>/dev/null \
+     | grep -E '^SUPABASE_(ANON|SERVICE_ROLE)_KEY='; } > .env.docker && chmod 600 .env.docker
+   grep -c -E '^(CONNECT_DOCKER_ENV|SUPABASE_ANON_KEY|SUPABASE_SERVICE_ROLE_KEY)=' .env.docker   # expect 3
+   ```
+   Regenerate it after `npx supabase stop --no-backup` or a Supabase CLI upgrade, because the keys may change.
+3. Build and start:
+   ```bash
+   docker compose --env-file .env.docker up --build -d
+   docker compose --env-file .env.docker ps        # backend and web: healthy
+   ```
+4. Open **`http://localhost:5173`**. Use `localhost`, not `127.0.0.1`, because CORS matches the origin exactly. The API is at `http://localhost:3000`.
+5. Stop:
+   ```bash
+   docker compose --env-file .env.docker down
+   ```
+   If `backend-prod` (below) is still running, stop it with `--profile prod-check down` as well.
+
+Always pass `--env-file .env.docker`. Without it, compose refuses to start ("Run docker compose with --env-file .env.docker"). This guard exists because compose would otherwise read `.env`, which points to the hosted project. A `SUPABASE_ANON_KEY` exported in your shell overrides the anon key baked into the web image (compose interpolation); unset it before running compose. The backend container's keys always come from `.env.docker`.
+
+**Production-mode check (426 proof).** `backend-prod` runs the same image the way Render does (`NODE_ENV=production`, `TRUST_PROXY=1`) on port 3001:
+
+```bash
+docker compose --env-file .env.docker --profile prod-check up --build -d backend-prod
+curl -i -H 'X-Forwarded-Proto: http'  http://localhost:3001/api/v1/health   # 426 HTTPS_REQUIRED
+curl -i                               http://localhost:3001/api/v1/health   # 426 HTTPS_REQUIRED
+curl -i -H 'X-Forwarded-Proto: https' http://localhost:3001/api/v1/health   # 200 + HSTS (what Render's edge sends)
+docker compose --env-file .env.docker --profile prod-check down
+```
+
+**Local login accounts (optional):** create `.env.local-supabase` (gitignored) by copying `.env.example`, setting `SUPABASE_URL=http://127.0.0.1:54321`, the two keys from `npx supabase status -o env`, and the `SEED_*` values. Then run `node --env-file=.env.local-supabase --import tsx src/scripts/seed.ts`. Values from Node's `--env-file` take precedence over dotenv's `.env`. Do not use plain `npm run seed` for this, because it reads `.env`, which targets the hosted project.
+
+Image details (multi-stage build, non-root user, health check) and the recorded verification output: [docs/osp-95-deployment.md](docs/osp-95-deployment.md).
+
 ## Deployment (Render)
 
-1. **Create a Web Service** in Render from this repository (Node runtime, `26.x` or `24.x` to match `.nvmrc`).
-2. **Build command:** `npm ci && npm run build`
-3. **Start command:** `npm start`
-4. **Environment variables:** Add the production values from the table above in the Render dashboard. Set `NODE_ENV=production` and `TRUST_PROXY=1`. Do not upload `.env`.
-5. **Verify after the first deploy:**
+The backend is deployed to Render with the **Docker** runtime, using the `Dockerfile` in this repository. Full guide, verification commands and evidence: [docs/osp-95-deployment.md](docs/osp-95-deployment.md).
+
+1. **Prerequisite:** the hosted Supabase project has all migrations applied (`npx supabase link --project-ref <ref>`, then `npx supabase db push`). The access token hook must be enabled as described in [docs/supabase-settings.md](docs/supabase-settings.md).
+2. **Create a Web Service** in Render: New → Web Service → connect `C-O-N-N-E-C-T/connect-backend`. Branch: `main`, or `OSP-95` to verify before merging.
+3. **Language:** Docker. Root Directory: empty. Dockerfile Path: `./Dockerfile`. Docker Build Context: `.`. Instance type: Free. Region: Frankfurt.
+4. **Environment variables**, entered in the dashboard only. Never upload `.env` or commit secrets.
+   - `NODE_ENV=production`
+   - `TRUST_PROXY=1`
+   - `CORS_ORIGIN=<web dashboard URL>`. The web dashboard is not hosted yet, so use `http://localhost:5173` for now. It must be a valid URL.
+   - `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`: from the hosted project.
+   - `DATABASE_URL`: the hosted connection string. Prefer the IPv4 session pooler, because the direct `db.<ref>` host is IPv6-only.
+   - Do **not** set `PORT` (Render injects it) or any `SEED_*` variable.
+5. **Advanced:** leave **Health Check Path empty**. Render then uses a TCP port check. An HTTP health check would reach the app without `X-Forwarded-Proto: https` and get `426`, which can fail the deploy; see the doc for the details and an optional follow-up. Turn Auto-Deploy on.
+6. **Verify after the first deploy:**
    ```bash
-   # Plain HTTP must be rejected (expect 426 HTTPS_REQUIRED)
-   curl -i http://<your-service>.onrender.com/api/v1/health
+   S=your-service.onrender.com   # replace with your Render host
+   # Plain HTTP is redirected to HTTPS by Render's edge (expect 301 and an https:// Location)
+   curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' http://$S/api/v1/health
 
    # HTTPS must work and send HSTS (expect 200 and Strict-Transport-Security)
-   curl -I https://<your-service>.onrender.com/api/v1/health
+   curl -sSI https://$S/api/v1/health
+
+   # TLS 1.1 must be rejected by the server (AC-19)
+   openssl s_client -connect $S:443 -servername $S -tls1_1 -cipher 'DEFAULT@SECLEVEL=0' </dev/null
    ```
+   The free tier spins down after 15 minutes without traffic, so the first request after that can take up to about a minute.
 
 ## Continuous Integration (OSP-94)
 
@@ -138,3 +206,4 @@ The document is generated from the same Zod schemas the routes validate with, an
 - [OSP-68 integration tests (docs/osp-68-verification.md)](./docs/osp-68-verification.md)
 - [OSP-97 sync and victim tables (docs/osp-97-sync.md)](./docs/osp-97-sync.md)
 - [OSP-96 OpenAPI document and Swagger UI (docs/osp-96-openapi.md)](./docs/osp-96-openapi.md)
+- [OSP-95 Docker, docker-compose and Render deployment (docs/osp-95-deployment.md)](./docs/osp-95-deployment.md)

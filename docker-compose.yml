@@ -1,0 +1,83 @@
+# OSP-95 (DVPS-1, DVPS-2): local multi-service stack. Three separate tiers:
+#
+#   browser (host) -> web       http://localhost:5173   nginx + static SPA      (service: web)
+#                  -> backend   http://localhost:3000   Express API             (service: backend)
+#                  -> Supabase  http://127.0.0.1:54321  Kong/GoTrue/PostgREST   (Supabase CLI)
+#   backend container -> Supabase via host.docker.internal:54321 (API) / :54322 (Postgres)
+#
+# The database tier is the local Supabase stack started with `npx supabase start` (its own
+# containers, supabase_*_connect-backend). It is not declared here: migrations, GoTrue, the
+# custom access token hook and PostgREST all come from that stack.
+#
+# Usage (README > Docker):
+#   npx supabase start
+#   (generate .env.docker once, see README)
+#   docker compose --env-file .env.docker up --build -d
+# Production-mode check (426 proof, port 3001):
+#   docker compose --env-file .env.docker --profile prod-check up --build -d backend-prod
+name: connect
+
+x-backend-build: &backend-build
+  context: .
+  dockerfile: Dockerfile
+
+# Non-secret settings shared by both backend services. The two Supabase keys come from
+# .env.docker (gitignored). environment: wins over env_file.
+x-backend-env: &backend-env
+  PORT: "3000"
+  CORS_ORIGIN: http://localhost:5173
+  SUPABASE_URL: http://host.docker.internal:54321
+  # Well-known local Supabase CLI default credentials (same as .env.example); not a secret.
+  DATABASE_URL: postgresql://postgres:postgres@host.docker.internal:54322/postgres
+
+x-backend-common: &backend-common
+  build: *backend-build
+  image: connect-backend:local
+  env_file:
+    - path: .env.docker
+      required: true
+  extra_hosts:
+    - "host.docker.internal:host-gateway" # needed on Linux; built in on Docker Desktop
+  labels:
+    # Fails fast if compose was started without --env-file .env.docker (otherwise compose would
+    # silently interpolate from .env, which points to the hosted project).
+    connect.env-file: "${CONNECT_DOCKER_ENV:?Run docker compose with --env-file .env.docker (see README > Docker)}"
+
+services:
+  backend:
+    <<: *backend-common
+    environment:
+      <<: *backend-env
+      NODE_ENV: development
+      TRUST_PROXY: "0"
+    ports:
+      - "3000:3000"
+
+  # Same image in production mode, as on Render (NODE_ENV=production, TRUST_PROXY=1).
+  # Only for the local 426 / HSTS check; the web app does not use it.
+  backend-prod:
+    <<: *backend-common
+    profiles: ["prod-check"]
+    environment:
+      <<: *backend-env
+      NODE_ENV: production
+      TRUST_PROXY: "1"
+    ports:
+      - "3001:3000"
+
+  web:
+    build:
+      context: ../connect-web
+      dockerfile: Dockerfile
+      args:
+        # Browser-facing URLs: the browser runs on the host, not in Docker.
+        VITE_SUPABASE_URL: http://127.0.0.1:54321
+        VITE_SUPABASE_ANON_KEY: "${SUPABASE_ANON_KEY:?SUPABASE_ANON_KEY missing in .env.docker}"
+        VITE_API_BASE_URL: http://localhost:3000
+        VITE_AUTH_SESSION_MODE: real
+    image: connect-web:local
+    ports:
+      - "5173:8080" # 5173 = backend CORS_ORIGIN and Supabase auth site_url
+    depends_on:
+      backend:
+        condition: service_healthy
