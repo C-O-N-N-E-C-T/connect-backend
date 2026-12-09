@@ -7,10 +7,14 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 ### Added
 - OSP-96: OpenAPI 3.0.3 document at `/openapi.json` and Swagger UI at `/docs`, both disabled in production. Generated from the route Zod schemas plus new response schemas (`src/schemas/responses.ts`); `npm run openapi:export` writes it without starting the server.
 - OSP-96: tests that validate the document, compare it with the registered routes, check real responses against it and cover the remaining request schemas.
+- OSP-95: production `Dockerfile` (multi-stage, Node 26 Alpine, non-root, tini, health check), allowlist `.dockerignore`, and `docker-compose.yml` (backend + web, local Supabase via the host gateway, `prod-check` profile for the 426 check); Render Docker deployment guide and verification record (`docs/osp-95-deployment.md`); static checks in `tests/osp95-docker.test.ts`.
 
 ### Changed
 - `ErrorCode` is derived from the new `ERROR_CODES` list (no change to the codes).
 - Route response literals are checked against the response schemas with `satisfies` (type-only, no runtime change).
+
+### Fixed
+- README: plain `http://` on Render is redirected to HTTPS by Render's edge (301 expected), not answered with 426 by the app. The 426 check now runs locally against the `backend-prod` compose service.
 
 ## [0.4.0] - 2026-12-05
 
