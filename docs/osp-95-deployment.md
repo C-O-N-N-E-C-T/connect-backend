@@ -144,12 +144,12 @@ Render is configured by hand in the dashboard; there is no `render.yaml`.
 4. **Advanced:** leave **Health Check Path empty** (see §7). Turn on Auto-Deploy on commit.
 5. Deploy, then run §6 and fill in the table.
 
-## 6. Live verification (fill in after the first deploy)
+## 6. Live verification (2026-12-09)
 
-**Live URL:** `https://<service-name>.onrender.com` (fill in after the first deploy)
+**Live URL:** `https://connect-backend-y02h.onrender.com` (Render Free, Frankfurt, Docker runtime, branch `OSP-95`, first deploy of commit `ab270d5`)
 
 ```bash
-S=your-service.onrender.com   # replace with your Render host
+S=connect-backend-y02h.onrender.com
 # R1: HTTPS + HSTS
 curl -sSI https://$S/api/v1/health
 # R2: HTTP -> HTTPS redirect
@@ -171,11 +171,12 @@ curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://$S/api/v1/health
 
 | # | Check | Expected | Observed | Result |
 | --- | --- | --- | --- | --- |
-| R1 | HTTPS health | `HTTP/2 200`, `strict-transport-security: max-age=31536000; includeSubDomains` | _pending_ | |
-| R2 | HTTP redirect | `301 https://$S/api/v1/health`. Render does not document the exact code; if it returns 308, record that and tell the AC owner. | _pending_ | |
-| R3 | TLS 1.2 / 1.3 | `TLSv1.2` / `TLSv1.3` negotiated | _pending_ | |
-| R4 | TLS 1.1 | server alert, handshake fails | _pending_ | |
-| R5 | Cold start | `200`, time recorded | _pending_ | |
+| R1 | HTTPS health | `HTTP/2 200`, `strict-transport-security: max-age=31536000; includeSubDomains` | `HTTP/2 200`, `strict-transport-security: max-age=31536000; includeSubDomains`, body `{"status":"ok","service":"connect-backend","version":"v1"}` | Pass |
+| R2 | HTTP redirect | `301 https://$S/api/v1/health`. Render does not document the exact code; if it returns 308, record that and tell the AC owner. | `HTTP/1.1 301 Moved Permanently`, `Location: https://connect-backend-y02h.onrender.com/api/v1/health` | Pass |
+| R3 | TLS 1.2 / 1.3 | `TLSv1.2` / `TLSv1.3` negotiated | `New, TLSv1.2, Cipher is ECDHE-ECDSA-AES128-GCM-SHA256`; `New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384` | Pass |
+| R4 | TLS 1.1 | server alert, handshake fails | `tlsv1 alert protocol version … SSL alert number 70`, `read 7 bytes and written 151 bytes`, `Cipher is (NONE)` (OpenSSL 4.1.0 with `DEFAULT@SECLEVEL=0`). TLS 1.0 (`-tls1`): same alert 70. | Pass (AC-19) |
+| R5 | Cold start | `200`, time recorded | After 21 minutes idle (09:44 UTC): first request `200` in `12.43s` (instance spin-up); next request `200` in `0.20s` | Pass |
+| R6 | Production hardening | `/docs`, `/openapi.json` disabled; bad token rejected; CORS origin | `404`, `404`; `POST /api/v1/auth/session` with a garbage Bearer token: `401 UNAUTHENTICATED`; `access-control-allow-origin: http://localhost:5173` | Pass |
 
 ## 7. Render health check: decision and risk
 
@@ -194,10 +195,10 @@ You can also test Render's behaviour directly: set the path to `/api/v1/health` 
 
 ## 8. Render free tier behaviour
 
-- The service spins down after 15 minutes with no inbound traffic. The next request waits while the instance starts, which can take up to about a minute. Record the measured time in R5.
+- The service spins down after 15 minutes with no inbound traffic. The next request waits while the instance starts, which can take up to about a minute (measured: 12.4s on 2026-12-09, see R5).
 - Rate-limit counters are kept in memory and reset on every restart.
 - The free quota is about 750 instance hours per month.
-- Before a demo, warm the service up with `curl https://<service-name>.onrender.com/api/v1/health`.
+- Before a demo, warm the service up with `curl https://connect-backend-y02h.onrender.com/api/v1/health`.
 - The first mobile or web login after an idle period can hit a client timeout. Retrying works once the instance is up.
 
 ## 9. Pointing the Android app at Render
@@ -209,7 +210,7 @@ In `connect-mobile/local.properties`, which is git-ignored and never committed:
 SUPABASE_URL=https://<project-ref>.supabase.co
 SUPABASE_ANON_KEY=<anon key of that project>
 # No trailing slash, no /api/v1
-API_BASE_URL=https://<service-name>.onrender.com
+API_BASE_URL=https://connect-backend-y02h.onrender.com
 # Debug builds only; default true = fake backend
 CONNECT_FAKE_BACKEND=false
 ```
