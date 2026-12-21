@@ -5,6 +5,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 ## [Unreleased]
 
 ### Added
+- OSP-110: O6 experiment protocol (`tools/o6-analysis/PROTOCOL.md`) and log collection scripts (`tools/o6-analysis/collect/prepare-devices.sh`, `collect-logs.sh`): debug-build check, config push with read-back, deletion of only the experiment logs, byte-exact log copy, device metadata, clock offset with uncertainty and `run.json` (section 6.7 contract v1, proposal); `--dry-run`; tested against a fake adb (`tests/osp110-*.test.ts`).
 - OSP-96: OpenAPI 3.0.3 document at `/openapi.json` and Swagger UI at `/docs`, both disabled in production. Generated from the route Zod schemas plus new response schemas (`src/schemas/responses.ts`); `npm run openapi:export` writes it without starting the server.
 - OSP-96: tests that validate the document, compare it with the registered routes, check real responses against it and cover the remaining request schemas.
 - OSP-95: production `Dockerfile` (multi-stage, Node 26 Alpine, non-root, tini, health check), allowlist `.dockerignore`, and `docker-compose.yml` (backend + web, local Supabase via the host gateway, `prod-check` profile for the 426 check); Render Docker deployment guide and verification record (`docs/osp-95-deployment.md`); static checks in `tests/osp95-docker.test.ts`.

@@ -176,6 +176,15 @@ The backend is deployed to Render with the **Docker** runtime, using the `Docker
    ```
    The free tier spins down after 15 minutes without traffic, so the first request after that can take up to about a minute.
 
+## O6 experiment protocol and log collection (OSP-110)
+
+`tools/o6-analysis/` holds the O6 field-test tooling for SOW S7 (E11 baseline tests T1-T3). It is not part of the server: `tsconfig.build.json` builds only `src/`, so nothing under `tools/` enters `dist/` or the Docker image.
+
+- [`tools/o6-analysis/PROTOCOL.md`](tools/o6-analysis/PROTOCOL.md): procedure (environments, reference configuration, run types, checklists, battery procedure, first S7 session checklist).
+- `bash tools/o6-analysis/collect/prepare-devices.sh --config <json> --serials S1,S2,...`: refuses release builds, pushes `experiment_config.json`, deletes only the experiment logs.
+- `bash tools/o6-analysis/collect/collect-logs.sh --run o6-runs/<run id> --env <env> --roles S1=victim,...`: copies the logs into the run folder and writes `run.json` (device metadata, clock offset with uncertainty).
+- Both accept `--dry-run` and run in macOS `/bin/bash` 3.2, bash 5 and Git Bash. Run folders go to `o6-runs/` (git-ignored); raw logs are never committed. Details and the `run.json` contract: [`tools/o6-analysis/collect/README.md`](tools/o6-analysis/collect/README.md).
+
 ## Continuous Integration (OSP-94)
 
 `.github/workflows/ci.yml` runs on every pull request to `main`, on every push to `main`, and on manual dispatch. It uses no repository secrets.
@@ -191,6 +200,7 @@ The backend is deployed to Render with the **Docker** runtime, using the `Docker
 - **API integration tests (`npm run test:integration`, `tests/integration/**`)** use Supertest against the real Express app, running in the same process. The app talks to a real **local Docker Supabase** (Postgres with all `supabase/migrations`, GoTrue, PostgREST). The CI job starts this stack with the pinned Supabase CLI from `devDependencies`.
   - **Why not mocks:** RLS, the audit-log triggers, the custom access token hook, the session binding and the retention purge only run inside the real Postgres/GoTrue. Mocking them would test nothing.
   - **Why not a plain `services: postgres` container:** the tests also need GoTrue and PostgREST.
+- **O6 collection scripts (OSP-110, `tests/osp110-*.test.ts`)** run the bash scripts against a fake `adb` (`tests/fixtures/osp110/fake-adb.sh`) that answers from fixture files and records every call; no phone is needed. They are skipped where no bash is available.
 - **Safety:** keys are read from `npx supabase status`, never from `.env` or secrets. A guard refuses to run if the API or DB host is not `127.0.0.1`/`localhost`. Details: [docs/osp-68-verification.md](docs/osp-68-verification.md).
 
 ## Releases and Versioning
@@ -207,3 +217,5 @@ The backend is deployed to Render with the **Docker** runtime, using the `Docker
 - [OSP-97 sync and victim tables (docs/osp-97-sync.md)](./docs/osp-97-sync.md)
 - [OSP-96 OpenAPI document and Swagger UI (docs/osp-96-openapi.md)](./docs/osp-96-openapi.md)
 - [OSP-95 Docker, docker-compose and Render deployment (docs/osp-95-deployment.md)](./docs/osp-95-deployment.md)
+- [OSP-110 O6 experiment protocol (tools/o6-analysis/PROTOCOL.md)](./tools/o6-analysis/PROTOCOL.md)
+- [OSP-110 log collection scripts and run.json contract (tools/o6-analysis/collect/README.md)](./tools/o6-analysis/collect/README.md)

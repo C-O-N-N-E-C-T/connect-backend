@@ -1,0 +1,5 @@
+# OSP-110: shell scripts must keep LF endings on Windows checkouts (Git Bash cannot run CRLF scripts).
+*.sh text eol=lf
+tests/fixtures/osp110/fake-adb.sh text eol=lf
+# Fake device files are compared byte for byte (some contain CRLF on purpose).
+tests/fixtures/osp110/devices/** -text
