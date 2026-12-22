@@ -1,0 +1,8 @@
+{"v":1,"ts":"2027-01-11T09:00:11.500Z","el":5010000,"ev":"start","sid":3735928559,"seq":1,"ph":"LOW_LATENCY","iv":100,"syn":true}
+{"v":1,"ts":"2027-01-11T09:00:11.500Z","el":5010000,"ev":"on_air","sid":3735928559,"seq":1,"ph":"LOW_LATENCY","iv":100,"tx":-7,"syn":true}
+{"v":1,"ts":"2027-01-11T09:00:41.500Z","el":5040000,"ev":"update","sid":3735928559,"seq":2,"ph":"LOW_LATENCY","syn":true}
+{"v":1,"ts":"2027-01-11T09:01:11.500Z","el":5070000,"ev":"update","sid":3735928559,"seq":3,"ph":"LOW_LATENCY","syn":true}
+{"v":1,"ts":"2027-01-11T09:01:41.500Z","el":5100000,"ev":"update","sid":3735928559,"seq":4,"ph":"LOW_LATENCY","syn":true}
+{"v":1,"ts":"2027-01-11T09:02:11.500Z","el":5130000,"ev":"update","sid":3735928559,"seq":5,"ph":"LOW_LATENCY","syn":true}
+{"v":1,"ts":"2027-01-11T09:02:41.500Z","el":5160000,"ev":"update","sid":3735928559,"seq":6,"ph":"LOW_LATENCY","syn":true}
+{"v":1,"ts":"2027-01-11T09:02:56.500Z","el":5175000,"ev":"stop","sid":3735928559,"seq":6,"syn":true}

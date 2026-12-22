@@ -20,7 +20,9 @@
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "seed": "tsx src/scripts/seed.ts",
     "openapi:export": "tsx src/scripts/export-openapi.ts",
-    "check:env": "node scripts/check-env.mjs"
+    "check:env": "node scripts/check-env.mjs",
+    "o6:analyze": "node tools/o6-analysis/src/cli.ts",
+    "test:o6": "tsc -p tools/o6-analysis/tsconfig.json && vitest run --config tools/o6-analysis/vitest.config.ts"
   },
   "dependencies": {
     "@asteasolutions/zod-to-openapi": "^7.3.4",

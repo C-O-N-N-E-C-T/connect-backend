@@ -1,0 +1,55 @@
+{
+  "v": 1,
+  "runId": "sample-run",
+  "env": "fixture",
+  "runType": "sample",
+  "hopMode": "multi",
+  "notes": [
+    "Hand-made example run for README and snapshot test; not field data."
+  ],
+  "devices": [
+    {
+      "dir": "A",
+      "role": "victim",
+      "serial": "SAMPLE-A",
+      "clockOffsetMs": 1500,
+      "offsetUncertaintyMs": 15,
+      "battery": {
+        "start": {
+          "file": "battery_start.txt",
+          "level": 92,
+          "usbPowered": false,
+          "collectedAt": "2027-01-11T08:59:00.000Z"
+        },
+        "end": null
+      }
+    },
+    {
+      "dir": "B",
+      "role": "relay",
+      "serial": "SAMPLE-B",
+      "clockOffsetMs": 0,
+      "offsetUncertaintyMs": 10,
+      "battery": {
+        "start": null,
+        "end": null
+      }
+    },
+    {
+      "dir": "C",
+      "role": "relay",
+      "serial": "SAMPLE-C",
+      "clockOffsetMs": 200,
+      "offsetUncertaintyMs": 40,
+      "battery": null
+    },
+    {
+      "dir": "D",
+      "role": "rescuer",
+      "serial": "SAMPLE-D",
+      "clockOffsetMs": -800,
+      "offsetUncertaintyMs": 25,
+      "battery": null
+    }
+  ]
+}
