@@ -6,8 +6,8 @@
 # experiment log files (see LOG_FILES in lib/common.sh). All devices are checked before any device is
 # changed: if one phone has a release build, nothing is pushed or deleted anywhere.
 #
-# Exit codes: 0 done, or refused because of a release build; 1 runtime error (adb, device, node);
-# 2 usage error (bad option, bad config).
+# Exit codes: 0 done; 1 runtime error (adb, device, node); 2 usage error (bad option, bad config);
+# 3 refused because of a release build (no device was changed).
 
 set -u -o pipefail
 
@@ -38,7 +38,7 @@ Options:
   -h, --help          show this help
 
 Environment: ADB (default: adb), NODE (default: node).
-Exit codes: 0 done or refused (release build), 1 runtime error, 2 usage error.
+Exit codes: 0 done, 1 runtime error, 2 usage error, 3 refused (release build, nothing changed).
 EOF
 }
 
@@ -129,26 +129,41 @@ for s in "${SERIAL_LIST[@]}"; do
 done
 if [ "$refused" = 1 ]; then
   echo "No device was changed (no config pushed, no logs deleted)."
-  exit 0
+  exit 3
 fi
 
-# 2. Push, verify, clear.
+# 2. Push, verify, clear. A failure here leaves the earlier phones prepared and the rest unchanged (or, for
+# the failing phone, possibly half done): die_partial says which, so the operator can repeat the command.
+PREPARED=''
+# die_partial SERIAL MESSAGE : exit 1 with the list of prepared / not prepared phones.
+die_partial() {
+  local failed=$1 rest='' x seen_failed=0
+  for x in "${SERIAL_LIST[@]}"; do
+    [ "$x" = "$failed" ] && seen_failed=1
+    [ "$seen_failed" = 1 ] && rest="$rest${rest:+,}$x"
+  done
+  err "error: $failed: $2"
+  err "prepared: ${PREPARED:-none}; not prepared: $rest ($failed may be half done)"
+  err "Fix the problem and run the same command again for all phones."
+  exit 1
+}
 bytes=$(file_bytes "$CONFIG")
 for s in "${SERIAL_LIST[@]}"; do
   out=$("$ADB" -s "$s" shell "$CMD_PUSH" <"$CONFIG" 2>&1)
   rc=$?
   out=$(trim "$out")
   if [ "$rc" != 0 ] || [ -n "$out" ]; then
-    die "$s: config push failed: ${out:-exit status $rc}"
+    die_partial "$s" "config push failed: ${out:-exit status $rc}"
   fi
   back=$("$ADB" -s "$s" exec-out "$CMD_READBACK" </dev/null 2>&1)
   if ! printf '%s' "$back" | "$NODE" "$RUN_JSON_JS" same-json --expected "$CONFIG"; then
-    die "$s: config push failed (read-back does not match $CONFIG)"
+    die_partial "$s" "config push failed (read-back does not match $CONFIG)"
   fi
   adb_out "$s" shell "$CMD_CLEAR"
   if [ "$ADB_RC" != 0 ] || [ -n "$ADB_OUT" ]; then
-    die "$s: clearing logs failed: ${ADB_OUT:-exit status $ADB_RC}"
+    die_partial "$s" "clearing logs failed: ${ADB_OUT:-exit status $ADB_RC}"
   fi
+  PREPARED="$PREPARED${PREPARED:+,}$s"
   echo "$s: config pushed ($bytes bytes, verified), logs cleared"
 done
 echo "Done: ${#SERIAL_LIST[@]} device(s) prepared."

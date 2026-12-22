@@ -57,7 +57,9 @@ environment of section 3.
   use them only in the lab / pilot (Appendix B). The formal S7 runs need 4 phones with Android 10+; if
   fewer are available, record which phone was Android 9 and mark its results "not NFR-COMP-01 evidence".
 - Laptop with Android platform-tools (`adb` on PATH, or `ADB=/path/to/adb`), Node >= 18 (the helper uses
-  Node built-ins only), this repository; on Windows, Git Bash.
+  Node built-ins only), this repository; on Windows, Git Bash. On macOS use bash 5 (`brew install bash`,
+  then run the scripts with that `bash`): the default bash 3.2 has no `$EPOCHREALTIME`, so every clock
+  sample starts `node` to read the host time, which lengthens the round trip and the offset uncertainty.
 - USB cables (one per phone) and a USB hub with at least 4 data ports if the laptop has fewer:
   `collect-logs.sh` needs **all phones of `--roles` connected at the same time** (section 8).
 - Laser distance meter, or a tape measure of >= 50 m (open-area ranges of 40-70 m are normal for BLE);
@@ -246,7 +248,10 @@ bash tools/o6-analysis/collect/prepare-devices.sh --config <config.json> --seria
 
   (filter mode: one call per role with that role's config, section 4). Expected output per phone:
   `<serial>: config pushed (N bytes, verified), logs cleared`. If a phone prints
-  `release build -- use debug build`, nothing was changed on any phone: install the debug build and repeat.
+  `release build -- use debug build` (exit code 3), nothing was changed on any phone: install the debug
+  build and repeat. If the script stops with exit 1 while pushing, it prints which phones were prepared
+  and which were not: fix the problem and run the same command again for all phones (filter mode: run
+  every role's call again, not only the failed one).
 - [ ] Every phone's Experiment tools screen shows "Config file applied.".
 - [ ] Screen state per run type (section 5); USB unplugged for R-BAT (part 1) / R-CONSENT.
 - [ ] Phones at the marked positions, same orientation (screen up, top pointing to the next hop).
@@ -285,7 +290,9 @@ bash tools/o6-analysis/collect/collect-logs.sh --run o6-runs/<run id> --env <env
 
    Exit 0: all phones collected (files that do not exist on a phone are only noted in `run.json`).
    Exit 1: at least one phone failed; fix (cable, debug build) and run the same command again on the same
-   folder.
+   folder. If a log rotated during the copy (`... holds the copied ...` in `run.json`), stop logging in the
+   app (step 1) and collect again. Run only one collect at a time per run folder (the script refuses a
+   second one while `<run>/.collect.lock` exists).
 3. Verify: no empty or missing file that the run type needs:
 
 ```
@@ -314,8 +321,10 @@ grep -n '"missing"' -A8 o6-runs/<run id>/run.json
 ## 10. Threats to validity
 
 - **Clock offset:** latency (AC-06) depends on the device clock offsets in `run.json`; the offset has an
-  uncertainty (`offsetUncertaintyMs`, half round trip + device clock resolution). Keep automatic time on;
-  `date +%s` only (1 s resolution) adds 1000 ms. Battery runs measure the offset at start and end
+  uncertainty (`offsetUncertaintyMs`, half round trip + device clock resolution). Keep automatic time on.
+  If the phone's `date +%s%3N` does not work (the phone shell, mksh, has no `$EPOCHREALTIME` either), the
+  script falls back to `date +%s` (1 s resolution), which adds 1000 ms: such a device always makes AC-06
+  low confidence; check `clock.method` in `run.json` and replace the phone for latency runs. Battery runs measure the offset at start and end
   (`clockHistory`) to show drift.
 - **Wi-Fi / BT interference:** count nearby Wi-Fi APs and BT devices; avoid peak hours; note crowds.
 - **Phone orientation and body shadowing:** same height and orientation for every run; nobody stands

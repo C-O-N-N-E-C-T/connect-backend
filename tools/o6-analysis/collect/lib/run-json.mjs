@@ -2,7 +2,7 @@
 // OSP-110 (S6-11): JSON helper for prepare-devices.sh and collect-logs.sh. Node built-ins only (Node >= 18).
 //
 // The shell scripts do every adb call; this helper does what bash 3.2 cannot do portably: millisecond host
-// time, JSON validation, the clock-offset median, and the atomic read-merge-write of run.json
+// time, JSON validation, the clock offset (shortest round trip), and the atomic read-merge-write of run.json
 // ("section 6.7 contract v1", documented in ../README.md).
 //
 // Subcommands (exit 0 ok, 1 runtime error, 2 usage / conflict):
@@ -98,6 +98,33 @@ function validateConfigCmd(args) {
   return errors.length === 0 ? 0 : 2;
 }
 
+/**
+ * Number literals of a JSON text that are not plain integers (`-?\d+`), e.g. `3.0`, `1e1`, `-0.5`.
+ * JSON.parse turns `3.0` and `1e1` into integers, but the app's parser (kotlinx `intOrNull`) does not accept
+ * them, so every number in the config must be written as a plain integer (all config numbers are integers).
+ * Strings are skipped; the text is already known to be valid JSON.
+ */
+function nonIntegerLiterals(text) {
+  const found = [];
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === '"') {
+      i += 1;
+      while (i < text.length && text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+      i += 1;
+    } else if (c === '-' || (c >= '0' && c <= '9')) {
+      const m = /^-?\d+(\.\d+)?([eE][+-]?\d+)?/.exec(text.slice(i));
+      const literal = m ? m[0] : c;
+      if (!/^-?\d+$/.test(literal)) found.push(literal);
+      i += literal.length;
+    } else {
+      i += 1;
+    }
+  }
+  return found;
+}
+
 function validateConfig(text) {
   const errors = [];
   const warnings = [];
@@ -106,6 +133,9 @@ function validateConfig(text) {
     root = JSON.parse(text);
   } catch {
     return { errors: ['not valid JSON'], warnings };
+  }
+  for (const literal of nonIntegerLiterals(text)) {
+    errors.push(`number ${literal} must be written as a plain integer (the app rejects it and uses defaults)`);
   }
   if (root === null || typeof root !== 'object' || Array.isArray(root)) {
     return { errors: ['top level must be a JSON object'], warnings };
@@ -378,7 +408,7 @@ function openRun(flags, now) {
 }
 
 function writeRun(file, run) {
-  const tmp = `${file}.tmp`;
+  const tmp = `${file}.tmp.${process.pid}`;
   fs.writeFileSync(tmp, `${JSON.stringify(run, null, 2)}\n`);
   fs.renameSync(tmp, file);
 }
@@ -390,19 +420,20 @@ function toInt(text, what) {
 
 // Clock offset (OSP-109 convention): clockOffsetMs = deviceClock - hostClock; corrected = device - offset.
 // Per sample: offset = device - (hostBefore + hostAfter) / 2, error bound = (hostAfter - hostBefore) / 2.
-// The sample with the median offset is used; uncertainty = ceil(its half round trip) + device resolution.
+// The sample with the shortest round trip (smallest error bound; the earliest on a tie) is used, as in NTP:
+// each adb call adds an asymmetric process start delay, and the shortest round trip bounds it most tightly.
+// uncertainty = ceil(its half round trip) + device resolution.
 function clockFromSamples(samples, resolutionMs) {
   const rows = samples.map((s) => ({
     ...s,
     offset: s.deviceMs - (s.hostBeforeMs + s.hostAfterMs) / 2,
     half: (s.hostAfterMs - s.hostBeforeMs) / 2,
   }));
-  const sorted = [...rows].sort((a, b) => a.offset - b.offset);
-  const median = sorted[Math.floor((sorted.length - 1) / 2)];
+  const best = rows.reduce((a, b) => (b.half < a.half ? b : a));
   return {
-    clockOffsetMs: Math.round(median.offset),
-    offsetUncertaintyMs: Math.ceil(median.half) + resolutionMs,
-    measuredAt: new Date(Math.round((median.hostBeforeMs + median.hostAfterMs) / 2)).toISOString(),
+    clockOffsetMs: Math.round(best.offset),
+    offsetUncertaintyMs: Math.ceil(best.half) + resolutionMs,
+    measuredAt: new Date(Math.round((best.hostBeforeMs + best.hostAfterMs) / 2)).toISOString(),
   };
 }
 

@@ -8,7 +8,7 @@ S6-10 analysis. The procedure around them is in [`../PROTOCOL.md`](../PROTOCOL.m
 | `prepare-devices.sh` | checks the debug build, pushes `experiment_config.json`, deletes the experiment logs |
 | `collect-logs.sh` | device metadata, clock offset, byte-exact log copy, battery reading, `run.json` |
 | `lib/common.sh` | shared bash helpers (quoting, adb wrapper, run-as check) |
-| `lib/run-json.mjs` | Node helper (built-ins only): host ms clock on bash 3.2, config check, clock median, `run.json` merge |
+| `lib/run-json.mjs` | Node helper (built-ins only): host ms clock on bash 3.2, config check, clock offset, `run.json` merge |
 
 Run them from the repository root with `bash` (they are not npm scripts, so that Windows users do not
 depend on cmd.exe):
@@ -35,10 +35,12 @@ node.
    (`headcount` 1..255, `battery` 0..100, `healthAll` boolean), and `relayConfig` within the `RelayConfig`
    ranges (`hopLimit` 3..5, `retransmissions` 1..5, `txWindowMs` 500..5000, 0 <= `jitterMinMs` <=
    `jitterMaxMs` <= 5000, `scanMode` LOW_POWER / BALANCED / LOW_LATENCY). Unknown keys only warn.
+   Every number in the file must be a plain integer (`-?\d+`): `3.0`, `1e1` or `1.0` are refused, because
+   `JSON.parse` would accept them as integers while the app's parser (`intOrNull`) rejects the whole file.
 2. Checks **every** phone before changing any: `adb -s S get-state` is `device`, and
    `adb -s S shell "run-as com.connect.mobile true"` works.
    - Output contains "not debuggable": prints `S: release build -- use debug build`, changes no phone,
-     exit 0.
+     exit 3.
    - "unknown package" / "is unknown": `S: app not installed`, exit 1, no phone changed.
    - Anything else unexpected: the raw message, exit 1, no phone changed.
 3. Per phone: pushes the config with
@@ -57,7 +59,11 @@ Note on rotated names: the broadcast and relay logs rotate to `.1` (`JsonlBroadc
 (`FileObservationLogSink`), not `.1`. The scripts use the real names, so the rescuer's previous file is
 deleted and collected too. S6-10 should read `observations.csv.prev` before `observations.csv`.
 
-Exit codes: 0 done or refused (release build), 1 runtime error, 2 usage error.
+If a push, read-back or delete fails on a phone, the script stops with exit 1 and prints which phones were
+already prepared and which were not (the failing one may be half done); run the same command again for
+all phones.
+
+Exit codes: 0 done, 1 runtime error, 2 usage error, 3 refused (release build; no phone changed).
 
 ## collect-logs.sh
 
@@ -78,11 +84,23 @@ letter):
    with a note (the app was still logging). On a later collect of the same run (e.g. `--battery end`), a
    copy from an earlier collect is kept and listed again, with a note, when the file is now missing on the
    phone or its new copy fails.
+   Rotation check: if a log rotated between the copy of the current file and the copy of its rotated
+   file (`.1` / `.prev`), the rotated copy starts with the copied current file and the same records would
+   be counted twice. When the copied rotated file begins with the whole (non-empty) copied current file,
+   the device fails with `error: <rotated> holds the copied <current> (log rotated during copy ...)`:
+   stop logging in the app (PROTOCOL.md section 8) and collect again.
 5. `--battery start|end`: `adb -s S shell "dumpsys battery"` > `<dir>/battery_start.txt` / `battery_end.txt`.
-6. `run.json` is created or updated (atomically) by `lib/run-json.mjs`.
+   An output without a `level:` line (e.g. an error text with adb exit status 0) is an error: nothing is
+   saved, the device fails (exit 1).
+6. `run.json` is created or updated (atomically) by `lib/run-json.mjs`. One `collect-logs.sh` at a time
+   per run folder: a lock directory `<run>/.collect.lock` is created before `run.json` is first read and
+   removed on exit; if
+   it already exists the script stops with exit 1 (remove it by hand only if no other collect is
+   running, e.g. after a crash).
 
 Exit codes: 0 every device collected (missing files are only noted), 1 a device failed (not connected,
-release build, no clock, copy error) or adb / node missing, 2 usage error or `run.json` conflict
+release build, no clock, copy error, rotation during copy, no battery level), adb / node missing or the
+run folder is locked by another collect, 2 usage error or `run.json` conflict
 (unparsable, other `--env`, other `--run-type` / `--hop-mode`, a serial with another role); on exit 2
 `run.json` is not changed.
 
@@ -167,7 +185,7 @@ latest last; shortened here.)
 | `devices[].androidRelease` | string | `ro.build.version.release` (string: e.g. "8.1") |
 | `devices[].sdk` | integer or null | `ro.build.version.sdk` (< 29 is noted: NFR-COMP-01) |
 | `devices[].clockOffsetMs` | integer | deviceClock - hostClock (ms); corrected time = device time - offset |
-| `devices[].offsetUncertaintyMs` | integer | ceil(half round trip of the median sample) + resolution; > 500 makes AC-06 low confidence in S6-10 |
+| `devices[].offsetUncertaintyMs` | integer | ceil(half round trip of the shortest-round-trip sample) + resolution; > 500 makes AC-06 low confidence in S6-10 |
 | `devices[].clock` | object | latest measurement: `method`, `resolutionMs`, `measuredAt`, 5 `samples` (`hostBeforeMs`, `hostAfterMs`, `deviceMs`) |
 | `devices[].clockHistory` | object[] | every measurement of this device in this run (start / end of battery runs show drift) |
 | `devices[].files` | object[] | copied files: `name` (relative to the device folder), `bytes` |
@@ -175,8 +193,10 @@ latest last; shortened here.)
 | `devices[].battery` | object | `start` / `end`: null or `{file, level, usbPowered, collectedAt}` |
 | `devices[].notes` | string[] | device notes of every collect of this run (missing files, copy problems, Android < 10); each `clockHistory` entry has the `notes` of its own collect |
 
-Clock offset per sample: `deviceMs - (hostBeforeMs + hostAfterMs) / 2`; the sample with the median
-offset gives `clockOffsetMs` (rounded) and `offsetUncertaintyMs`. With `date +%s` the device time is
+Clock offset per sample: `deviceMs - (hostBeforeMs + hostAfterMs) / 2`, error bound
+`(hostAfterMs - hostBeforeMs) / 2`. The sample with the shortest round trip (smallest error bound; the
+earliest on a tie) gives `clockOffsetMs` (rounded) and `offsetUncertaintyMs`, as in NTP: its offset has the
+tightest bound, while every sample's adb process start adds asymmetric delay. With `date +%s` the device time is
 `seconds x 1000` and the resolution adds 1000 ms.
 
 Merge rules when `collect-logs.sh` runs again on the same folder (e.g. `--battery end`): devices are

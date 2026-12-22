@@ -212,9 +212,10 @@ describe.skipIf(!HAS_BASH)('OSP-110: collect-logs.sh (fake adb)', () => {
         expect(s.hostAfterMs).toBeGreaterThanOrEqual(s.hostBeforeMs);
         expect(s.hostAfterMs).toBeLessThanOrEqual(tEnd);
       }
-      // The reported offset is the median sample's (device - host midpoint).
-      const offsets = d.clock.samples.map((s) => s.deviceMs - (s.hostBeforeMs + s.hostAfterMs) / 2).sort((a, b) => a - b);
-      expect(d.clockOffsetMs).toBe(Math.round(offsets[2] ?? NaN));
+      // The reported offset is the shortest-round-trip sample's (device - host midpoint); earliest on a tie.
+      const best = d.clock.samples.reduce((x, y) => (y.hostAfterMs - y.hostBeforeMs < x.hostAfterMs - x.hostBeforeMs ? y : x));
+      expect(d.clockOffsetMs).toBe(Math.round(best.deviceMs - (best.hostBeforeMs + best.hostAfterMs) / 2));
+      expect(d.offsetUncertaintyMs).toBe(Math.ceil((best.hostAfterMs - best.hostBeforeMs) / 2) + d.clock.resolutionMs);
       expect(d.clockHistory).toEqual([d.clock]);
       expect(d.battery).toEqual({ start: null, end: null });
       for (const f of d.files) expect(Number.isInteger(f.bytes)).toBe(true);
@@ -373,6 +374,41 @@ describe.skipIf(!HAS_BASH)('OSP-110: collect-logs.sh (fake adb)', () => {
     expect(partFiles('run1')).toEqual([]);
   });
 
+  it('log rotated between the copies (rotated copy starts with the copied current file) -> error, exit 1', () => {
+    const current = '{"seq":1}\n{"seq":2}\n';
+    fs.writeFileSync(devFile('SAMS1', 'broadcast_log.jsonl'), current);
+    fs.writeFileSync(devFile('SAMS1', 'broadcast_log.jsonl.1'), `${current}{"seq":3}\n`);
+    const r = run(COLLECT, ['--run', 'run1', '--env', 'lab', '--roles', 'SAMS1=victim']);
+    expect(r.status).toBe(1);
+    expect(getDevice(readRun(), 'A').notes).toContain(
+      'error: broadcast_log.jsonl.1 holds the copied broadcast_log.jsonl (log rotated during copy; stop logging in the app and collect again)',
+    );
+  });
+
+  it('dumpsys battery with exit 0 but no level line -> not saved, error, exit 1', () => {
+    fs.writeFileSync(path.join(tmp, 'devices', 'SAMS1', 'battery.txt'), "Can't find service: battery\n");
+    const r = run(COLLECT, ['--run', 'run1', '--env', 'lab', '--roles', 'SAMS1=victim', '--battery', 'start']);
+    expect(r.status).toBe(1);
+    const a = getDevice(readRun(), 'A');
+    expect(a.notes).toContain('error: dumpsys battery failed (no battery level read)');
+    expect(a.battery.start).toBeNull();
+    expect(fs.existsSync(path.join(tmp, 'run1', 'A', 'battery_start.txt'))).toBe(false);
+    expect(partFiles('run1')).toEqual([]);
+  });
+
+  it('a run folder locked by another collect -> exit 1, run.json untouched; lock removed after a run', () => {
+    const args = ['--run', 'run1', '--env', 'lab', '--roles', 'SAMS1=victim'];
+    expect(run(COLLECT, args).status).toBe(0);
+    expect(fs.existsSync(path.join(tmp, 'run1', '.collect.lock'))).toBe(false);
+    const before = fs.readFileSync(path.join(tmp, 'run1', 'run.json'));
+    fs.mkdirSync(path.join(tmp, 'run1', '.collect.lock'));
+    const r = run(COLLECT, args);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('another collect-logs.sh is running');
+    expect(fs.readFileSync(path.join(tmp, 'run1', 'run.json')).equals(before)).toBe(true);
+    expect(fs.existsSync(path.join(tmp, 'run1', '.collect.lock'))).toBe(true);
+  });
+
   it('second collect keeps the earlier copy when a file is now missing or comes back truncated', () => {
     const args = ['--run', 'run1', '--env', 'lab', '--roles', 'SAMS1=victim'];
     expect(run(COLLECT, [...args, '--battery', 'start']).status).toBe(0);
@@ -399,14 +435,16 @@ describe.skipIf(!HAS_BASH)('OSP-110: collect-logs.sh (fake adb)', () => {
     expect(run(COLLECT, [...args, '--battery', 'start']).status).toBe(0);
     fs.writeFileSync(devFile('XIAO1', 'relay_log.jsonl'), '{"v":1}\n');
     fs.writeFileSync(path.join(tmp, 'devices', 'XIAO1', 'battery.txt'), 'Current Battery Service state:\n  scale: 100\n');
-    expect(run(COLLECT, [...args, '--battery', 'end']).status).toBe(0);
+    // No "level:" line: the reading is an error now (exit 1), not only a note.
+    expect(run(COLLECT, [...args, '--battery', 'end']).status).toBe(1);
     const a = getDevice(readRun(), 'A');
     expect(a.notes).toContain('relay_log.jsonl not found on device');
-    expect(a.notes).toContain('battery_end.txt has no "level:" line');
+    expect(a.notes).toContain('error: dumpsys battery failed (no battery level read)');
+    expect(a.battery.end).toBeNull();
     const history = a.clockHistory as (Clock & { notes: string[] })[];
     expect(history[0]?.notes).toContain('relay_log.jsonl not found on device');
     expect(history[1]?.notes).not.toContain('relay_log.jsonl not found on device');
-    expect(history[1]?.notes).toContain('battery_end.txt has no "level:" line');
+    expect(history[1]?.notes).toContain('error: dumpsys battery failed (no battery level read)');
   });
 
   it('refuses to mix runs: other env, changed role, broken run.json -> exit 2, run.json unchanged', () => {
@@ -523,10 +561,10 @@ describe.skipIf(!HAS_BASH)('OSP-110: prepare-devices.sh (fake adb)', () => {
     ]);
   });
 
-  it('T-11.5: release build -> exit 0 with message, no push and no delete', () => {
+  it('T-11.5: release build -> exit 3 with message, no push and no delete', () => {
     const cfg = writeConfig();
     const r = run(PREPARE, ['--config', cfg, '--serials', 'REL1']);
-    expect(r.status).toBe(0);
+    expect(r.status).toBe(3);
     expect(r.stdout).toContain('REL1: release build -- use debug build');
     expect(r.stdout).toContain('No device was changed');
     expect(calls()).toEqual([
@@ -539,11 +577,23 @@ describe.skipIf(!HAS_BASH)('OSP-110: prepare-devices.sh (fake adb)', () => {
     const cfg = writeConfig();
     const before = snapshot(path.join(tmp, 'devices'));
     const r = run(PREPARE, ['--config', cfg, '--serials', 'SAMS1,REL1']);
-    expect(r.status).toBe(0);
+    expect(r.status).toBe(3);
     expect(r.stdout).toContain('REL1: release build -- use debug build');
     expect(r.stdout).not.toContain('SAMS1: config pushed');
     expect(calls().filter((c) => c[3] === PUSH_CMD || c[3] === CLEAR_CMD || c[2] === 'exec-out')).toEqual([]);
     expect(snapshot(path.join(tmp, 'devices'))).toEqual(before);
+  });
+
+  it('failure while changing phones -> exit 1, says which phones are prepared and which are not', () => {
+    const cfg = writeConfig();
+    fs.writeFileSync(path.join(tmp, 'devices', 'XIAO1', 'unreadable'), 'experiment_config.json\n');
+    const r = run(PREPARE, ['--config', cfg, '--serials', 'SAMS1,XIAO1,NO3N1']);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('SAMS1: config pushed');
+    expect(r.stderr).toContain('error: XIAO1: config push failed (read-back does not match');
+    expect(r.stderr).toContain('prepared: SAMS1; not prepared: XIAO1,NO3N1 (XIAO1 may be half done)');
+    expect(r.stderr).toContain('run the same command again for all phones');
+    expect(calls().filter((c) => c[1] === 'NO3N1' && (c[3] === PUSH_CMD || c[3] === CLEAR_CMD))).toEqual([]);
   });
 
   it('app not installed or phone offline -> exit 1, no device changed', () => {
@@ -568,6 +618,11 @@ describe.skipIf(!HAS_BASH)('OSP-110: prepare-devices.sh (fake adb)', () => {
     ['{"v":1,"synthetic":{"ratePerMin":0}}', 'synthetic.ratePerMin'],
     // The remaining cases mirror connect-mobile ExperimentConfigParser / RelayConfig rules.
     ['{"v":1,"synthetic":{"ratePerMin":"6"}}', 'synthetic.ratePerMin must be an integer'],
+    // JSON.parse turns these into integers; the app's intOrNull does not.
+    ['{"v":1,"relayConfig":{"hopLimit":3.0}}', 'number 3.0 must be written as a plain integer'],
+    ['{"v":1,"synthetic":{"ratePerMin":1e1}}', 'number 1e1 must be written as a plain integer'],
+    ['{"v":1.0}', 'number 1.0 must be written as a plain integer'],
+    ['{"v":1,"relayAcceptHop":[0,1E0]}', 'number 1E0 must be written as a plain integer'],
     ['{"v":1,"synthetic":{"ttl":16}}', 'synthetic.ttl must be 0..15'],
     ['{"v":1,"synthetic":{"hop":6}}', 'synthetic.hop must be 0..5'],
     ['{"v":1,"synthetic":{"ttl":0}}', 'ttl and synthetic.hop cannot both be 0'],
@@ -593,6 +648,8 @@ describe.skipIf(!HAS_BASH)('OSP-110: prepare-devices.sh (fake adb)', () => {
   it.each([
     '{"v":1,"synthetic":{"ratePerMin":30,"sessions":2,"ttl":0,"hop":1,"bodies":[{"headcount":3,"healthAll":true,"battery":0}]}}',
     '{"v":1,"relayConfig":{"hopLimit":3,"retransmissions":5,"txWindowMs":500,"jitterMinMs":0,"jitterMaxMs":5000,"scanMode":"LOW_LATENCY"}}',
+    // Decimal-looking text inside strings (keys or values) is not a number literal.
+    '{"v":1,"note 3.0":"1e1 \\" 2.5","relayAcceptHop":[0]}',
   ])('valid config at the rule boundaries is accepted: %s', (text) => {
     const cfg = writeConfig(text);
     const r = run(PREPARE, ['--config', cfg, '--serials', 'SAMS1', '--dry-run']);

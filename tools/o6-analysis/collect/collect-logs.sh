@@ -3,7 +3,7 @@
 # run.json contract v1, see README.md next to this script).
 #
 # Per device (in --roles order, directory letters A, B, C, ...): connection and debug-build check, device
-# metadata (getprop), clock offset against the host (median of 5 samples), byte-exact copy of the log files
+# metadata (getprop), clock offset against the host (shortest round trip of 5 samples), byte-exact copy of the log files
 # with "adb exec-out run-as ... cat", optional "dumpsys battery", then run.json is created or updated.
 # A device that fails is noted in run.json and the other devices are still collected.
 #
@@ -157,7 +157,20 @@ while [ "$i" -lt "${#SERIALS[@]}" ]; do
   DIRS[$i]=${LETTERS:$i:1}
   i=$((i + 1))
 done
+# One collect at a time per run folder (run.json is read, merged and written without a lock otherwise).
+# Taken before "assign" reads run.json (real run only; a dry run changes nothing).
+LOCK="$RUN/.collect.lock"
+LOCKED=0
+take_lock() {
+  [ "$LOCKED" = 1 ] && return 0
+  mkdir "$LOCK" 2>/dev/null ||
+    die "another collect-logs.sh is running on $RUN (lock $LOCK exists; remove it only if no collect is running)"
+  LOCKED=1
+  trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+  trap 'exit 130' INT TERM
+}
 if [ -f "$RUN_JSON" ]; then
+  [ "$DRY_RUN" = 1 ] || take_lock
   if have_node; then
     assigned=$("$NODE" "$RUN_JSON_JS" assign "${COMMON_ARGS[@]}")
     rc=$?
@@ -212,6 +225,7 @@ fi
 require_adb
 require_node
 mkdir -p "$RUN" || die "cannot create run folder: $RUN"
+take_lock
 
 # Host clock in ms. bash >= 5 has $EPOCHREALTIME (no process start); bash 3.2 falls back to node.
 host_ms() {
@@ -354,7 +368,7 @@ copy_file() {
   fi
   if [ "$m" -lt "$n" ]; then
     rm -f "$part"
-    add_note "error: $f: truncated copy ($m of $n bytes)"
+    add_note "error: $f: truncated copy ($m of $n bytes; or the log rotated during copy: stop logging in the app and collect again)"
     keep_prior "$dst" "$f" "truncated copy now" || true
     COPY_FAILED=1
     return 0
@@ -362,6 +376,22 @@ copy_file() {
   mv -f "$part" "$dst" || die "cannot write $dst"
   [ "$m" -gt "$n" ] && add_note "$f grew during copy ($n -> $m bytes; app still logging)"
   add_file "$f" "$m"
+  COPIED_NOW="$COPIED_NOW $f"
+  return 0
+}
+
+# check_rotation LOCAL_DIR CURRENT ROTATED : the app rotates by renaming CURRENT to ROTATED. If that happened
+# between the two copies, the copied ROTATED starts with the whole copied CURRENT (records counted twice).
+# Only files copied in this collect are compared. Sets COPY_FAILED=1 on a hit.
+check_rotation() {
+  local cur="$1/$2" rot="$1/$3" n
+  in_list "$2" "$COPIED_NOW" && in_list "$3" "$COPIED_NOW" || return 0
+  n=$(file_bytes "$cur")
+  [ "$n" -gt 0 ] && [ "$(file_bytes "$rot")" -ge "$n" ] || return 0
+  if head -c "$n" "$rot" | cmp -s - "$cur"; then
+    add_note "error: $3 holds the copied $2 (log rotated during copy; stop logging in the app and collect again)"
+    COPY_FAILED=1
+  fi
   return 0
 }
 
@@ -407,6 +437,7 @@ collect_device() {
   MISSING_ARGS=()
   NOTE_ARGS=()
   COPY_FAILED=0
+  COPIED_NOW=''
   PRIOR_FILES=''
   if [ -f "$RUN_JSON" ]; then
     PRIOR_FILES=$("$NODE" "$RUN_JSON_JS" prior-files --run-json "$RUN_JSON" --serial "$s" | tr '\n' ' ') || exit $?
@@ -414,14 +445,19 @@ collect_device() {
   for f in $COLLECT_FILES; do
     copy_file "$s" "$ddir" "$f"
   done
+  check_rotation "$ddir" broadcast_log.jsonl broadcast_log.jsonl.1
+  check_rotation "$ddir" relay_log.jsonl relay_log.jsonl.1
+  check_rotation "$ddir" rescuer_logs/observations.csv rescuer_logs/observations.csv.prev
   battery_args=()
   if [ -n "$BATTERY" ]; then
+    # Old adb versions return status 0 even when the device command fails: also require a "level:" line.
     if "$ADB" -s "$s" shell "dumpsys battery" </dev/null >"$ddir/battery_$BATTERY.txt.part.$$" &&
+      grep -q '^[[:space:]]*level:' "$ddir/battery_$BATTERY.txt.part.$$" &&
       mv -f "$ddir/battery_$BATTERY.txt.part.$$" "$ddir/battery_$BATTERY.txt"; then
       battery_args=(--battery "$BATTERY" --battery-file "$ddir/battery_$BATTERY.txt")
     else
       rm -f "$ddir/battery_$BATTERY.txt.part.$$"
-      add_note "error: dumpsys battery failed"
+      add_note "error: dumpsys battery failed (no battery level read)"
       COPY_FAILED=1
     fi
   fi
