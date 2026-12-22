@@ -1,0 +1,4 @@
+ro.product.brand=samsung
+ro.product.model=SM-J530F
+ro.build.version.release=9
+ro.build.version.sdk=28
