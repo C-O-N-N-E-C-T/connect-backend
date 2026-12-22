@@ -1,0 +1,56 @@
+// Runs the whole pipeline for one run folder. Pure apart from reading the run folder.
+
+import { ac08 } from './battery.ts';
+import { ac09 } from './dedup.ts';
+import { ac05, ac06, buildInstances, perSession } from './delivery.ts';
+import { loadRunData, type WindowOptions } from './load.ts';
+import { loadRunJson } from './run-json.ts';
+import { ac07 } from './throughput.ts';
+import type { Analysis, Device, Instance } from './types.ts';
+
+export const LOW_CONFIDENCE_UNCERTAINTY_MS = 500;
+
+export function isLowConfidence(devices: Device[]): boolean {
+  return devices.some(
+    (d) => d.clockOffsetMs === null || (d.offsetUncertaintyMs !== null && d.offsetUncertaintyMs > LOW_CONFIDENCE_UNCERTAINTY_MS),
+  );
+}
+
+function instanceNotes(inst: Instance[]): string[] {
+  const notes: string[] = [];
+  const orphans = inst.filter((i) => i.t0 === null).length;
+  const negative = inst.filter((i) => !i.censored && i.latencyMs !== null && i.latencyMs < 0).length;
+  const late = inst.filter((i) => !i.censored && i.latencyMs !== null && i.latencyMs > 60_000).length;
+  if (orphans > 0) notes.push(`${orphans} rescuer instance(s) without a victim t0 (orphans): listed in instances.csv, not eligible for AC-05/AC-06`);
+  if (negative > 0) notes.push(`${negative} instance(s) with negative latency (t1 < t0): kept in AC-06, not delivered for AC-05; check clock offsets`);
+  if (late > 0) notes.push(`${late} instance(s) delivered after more than 60 s: not delivered for AC-05, included in AC-06`);
+  return notes;
+}
+
+export function analyze(runDir: string, opts: WindowOptions = {}): Analysis {
+  const info = loadRunJson(runDir);
+  const data = loadRunData(runDir, info, opts);
+  const devices = data.info.devices;
+  const lowConfidence = isLowConfidence(devices);
+  const instances = buildInstances(data);
+  const throughput = ac07(data);
+  const battery = ac08(data);
+  const dedup = ac09(data);
+  return {
+    runId: info.runId,
+    startMs: data.startMs,
+    endMs: data.endMs,
+    windowSource: data.windowSource,
+    rows: [ac05(instances), ac06(instances, lowConfidence), throughput.row, battery.row, ...dedup.rows],
+    lowConfidence,
+    instances,
+    sessions: perSession(instances),
+    throughputMinutes: throughput.minutes,
+    hops: throughput.hops,
+    dedup: dedup.violations,
+    battery: battery.devices,
+    problems: data.problems,
+    notes: [...info.notes.map((n) => `run.json note: ${n}`), ...data.notes, ...instanceNotes(instances)],
+    devices,
+  };
+}

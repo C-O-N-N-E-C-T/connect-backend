@@ -52,6 +52,9 @@ jobs:
       - name: Unit tests (fakes / in-memory, no network, no .env)
         run: npm test
 
+      - name: O6 analysis tool tests (OSP-109)
+        run: npm run test:o6
+
   integration:
     name: integration
     needs: unit

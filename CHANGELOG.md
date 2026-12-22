@@ -5,6 +5,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 ## [Unreleased]
 
 ### Added
+- OSP-109: offline O6 log analysis tool (`tools/o6-analysis/`): reads a collected run folder and computes AC-05..AC-09 (delivery, latency, throughput, battery, dedup) into `metrics.md` and CSV files. Node type stripping, no new dependencies; `npm run o6:analyze` and `npm run test:o6` (own tsconfig / Vitest config, extra CI step).
 - OSP-96: OpenAPI 3.0.3 document at `/openapi.json` and Swagger UI at `/docs`, both disabled in production. Generated from the route Zod schemas plus new response schemas (`src/schemas/responses.ts`); `npm run openapi:export` writes it without starting the server.
 - OSP-96: tests that validate the document, compare it with the registered routes, check real responses against it and cover the remaining request schemas.
 - OSP-95: production `Dockerfile` (multi-stage, Node 26 Alpine, non-root, tini, health check), allowlist `.dockerignore`, and `docker-compose.yml` (backend + web, local Supabase via the host gateway, `prod-check` profile for the 426 check); Render Docker deployment guide and verification record (`docs/osp-95-deployment.md`); static checks in `tests/osp95-docker.test.ts`.
