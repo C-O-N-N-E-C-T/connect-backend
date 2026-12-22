@@ -44,7 +44,8 @@ node.
    - "unknown package" / "is unknown": `S: app not installed`, exit 1, no phone changed.
    - Anything else unexpected: the raw message, exit 1, no phone changed.
 3. Per phone: pushes the config with
-   `adb -s S shell "run-as com.connect.mobile sh -c 'mkdir -p files && cat > files/experiment_config.json'" < config.json`,
+   `adb -s S exec-in "run-as com.connect.mobile sh -c 'mkdir -p files && cat > files/experiment_config.json'" < config.json`
+   (`exec-in`, not `shell`: the end of stdin always reaches the device, so the copy cannot hang waiting for EOF),
    reads it back with `adb exec-out` and compares the JSON, then deletes exactly these files (no globs):
 
 ```
@@ -93,8 +94,8 @@ letter):
    An output without a `level:` line (e.g. an error text with adb exit status 0) is an error: nothing is
    saved, the device fails (exit 1).
 6. `run.json` is created or updated (atomically) by `lib/run-json.mjs`. One `collect-logs.sh` at a time
-   per run folder: a lock directory `<run>/.collect.lock` is created before `run.json` is first read and
-   removed on exit; if
+   per run folder: a lock directory `<run>/.collect.lock` is created first (before `run.json` is even
+   checked) and removed on exit; if
    it already exists the script stops with exit 1 (remove it by hand only if no other collect is
    running, e.g. after a crash).
 
@@ -209,6 +210,10 @@ appended to `clockHistory`; `files` and `missing` describe the latest collect (p
 - Works with macOS `/bin/bash` 3.2, bash 5 on Linux and Git Bash on Windows: no bash 4+ features, no
   GNU-only flags (`sed -i`, `grep -P`, `readlink -f`, `stat`, `timeout`, `mktemp`, `date +%N` on the
   host).
+- On macOS, bash 5 is recommended (`brew install bash`, then run the scripts with that `bash`): bash 3.2
+  has no `$EPOCHREALTIME`, so every clock sample starts `node` for the host time. The result stays
+  correct (the delay is inside the uncertainty), but `offsetUncertaintyMs` grows by node's start time.
+- adb needs `exec-in` (Android platform-tools from 2016 on) for the config push of `prepare-devices.sh`.
 - Device commands are passed to adb as one argument with relative paths (`files/...`), so Git Bash path
   conversion does not rewrite them; do not set `MSYS_NO_PATHCONV`.
 - `--dry-run` prints the same command list on every platform (T-11.7): compare the output of the same

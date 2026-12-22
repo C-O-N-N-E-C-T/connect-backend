@@ -409,6 +409,16 @@ describe.skipIf(!HAS_BASH)('OSP-110: collect-logs.sh (fake adb)', () => {
     expect(fs.existsSync(path.join(tmp, 'run1', '.collect.lock'))).toBe(true);
   });
 
+  it('the lock is taken before run.json is checked: a locked new folder -> exit 1, no adb call, no run.json', () => {
+    fs.mkdirSync(path.join(tmp, 'run1', '.collect.lock'), { recursive: true });
+    const r = run(COLLECT, ['--run', 'run1', '--env', 'lab', '--roles', 'SAMS1=victim']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('another collect-logs.sh is running');
+    expect(calls()).toEqual([]);
+    expect(fs.existsSync(path.join(tmp, 'run1', 'run.json'))).toBe(false);
+    expect(fs.existsSync(path.join(tmp, 'run1', '.collect.lock'))).toBe(true);
+  });
+
   it('second collect keeps the earlier copy when a file is now missing or comes back truncated', () => {
     const args = ['--run', 'run1', '--env', 'lab', '--roles', 'SAMS1=victim'];
     expect(run(COLLECT, [...args, '--battery', 'start']).status).toBe(0);
@@ -536,6 +546,11 @@ describe.skipIf(!HAS_BASH)('OSP-110: prepare-devices.sh (fake adb)', () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('SAMS1: config pushed');
     expect(r.stdout).toContain('XIAO1: config pushed');
+    // The config goes through exec-in (stdin EOF always reaches the device), never through "adb shell".
+    expect(calls().filter((c) => c[3] === PUSH_CMD)).toEqual([
+      ['-s', 'SAMS1', 'exec-in', PUSH_CMD],
+      ['-s', 'XIAO1', 'exec-in', PUSH_CMD],
+    ]);
     for (const serial of ['SAMS1', 'XIAO1']) {
       expect(fs.readFileSync(devFile(serial, 'experiment_config.json')).equals(fs.readFileSync(path.join(tmp, cfg)))).toBe(
         true,
@@ -687,10 +702,10 @@ describe.skipIf(!HAS_BASH)('OSP-110: --dry-run (T-11.7 support)', () => {
     'adb -s XIAO1 get-state',
     `adb -s XIAO1 shell 'run-as ${PKG} true'`,
     '# 2. per device: push config, read it back (compared with cfg.json), delete the logs',
-    `adb -s SAMS1 shell "${PUSH_CMD}" < cfg.json`,
+    `adb -s SAMS1 exec-in "${PUSH_CMD}" < cfg.json`,
     `adb -s SAMS1 exec-out 'run-as ${PKG} cat files/experiment_config.json'`,
     `adb -s SAMS1 shell "${CLEAR_CMD}"`,
-    `adb -s XIAO1 shell "${PUSH_CMD}" < cfg.json`,
+    `adb -s XIAO1 exec-in "${PUSH_CMD}" < cfg.json`,
     `adb -s XIAO1 exec-out 'run-as ${PKG} cat files/experiment_config.json'`,
     `adb -s XIAO1 shell "${CLEAR_CMD}"`,
     '',

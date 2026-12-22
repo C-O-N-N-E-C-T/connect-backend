@@ -110,11 +110,6 @@ case "$cmd" in
         f=${f%% ]*}
         if [ -f "$D/files/$f" ]; then wc -c <"$D/files/$f" | tr -d ' '; else echo MISSING; fi
         ;;
-      "run-as $PKG sh -c 'mkdir -p files && cat > files/experiment_config.json'")
-        runas_ok || runas_refuse
-        mkdir -p "$D/files"
-        cat >"$D/files/experiment_config.json"
-        ;;
       "run-as $PKG sh -c 'rm -f "*"'")
         runas_ok || runas_refuse
         list=${line#"run-as $PKG sh -c 'rm -f "}
@@ -133,6 +128,20 @@ case "$cmd" in
         ;;
       *)
         echo "fake-adb: unhandled shell command: $line" >&2
+        exit 99
+        ;;
+    esac
+    ;;
+  exec-in)
+    line="$*"
+    case "$line" in
+      "run-as $PKG sh -c 'mkdir -p files && cat > files/experiment_config.json'")
+        runas_ok || runas_refuse
+        mkdir -p "$D/files"
+        cat >"$D/files/experiment_config.json"
+        ;;
+      *)
+        echo "fake-adb: unhandled exec-in command: $line" >&2
         exit 99
         ;;
     esac

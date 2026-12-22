@@ -158,7 +158,8 @@ while [ "$i" -lt "${#SERIALS[@]}" ]; do
   i=$((i + 1))
 done
 # One collect at a time per run folder (run.json is read, merged and written without a lock otherwise).
-# Taken before "assign" reads run.json (real run only; a dry run changes nothing).
+# A real run takes it first, before run.json is even checked, so a second collect that starts before the
+# first one has written run.json cannot skip "assign". A dry run changes nothing and takes no lock.
 LOCK="$RUN/.collect.lock"
 LOCKED=0
 take_lock() {
@@ -169,8 +170,13 @@ take_lock() {
   trap 'rmdir "$LOCK" 2>/dev/null' EXIT
   trap 'exit 130' INT TERM
 }
+if [ "$DRY_RUN" != 1 ]; then
+  require_adb
+  require_node
+  mkdir -p "$RUN" || die "cannot create run folder: $RUN"
+  take_lock
+fi
 if [ -f "$RUN_JSON" ]; then
-  [ "$DRY_RUN" = 1 ] || take_lock
   if have_node; then
     assigned=$("$NODE" "$RUN_JSON_JS" assign "${COMMON_ARGS[@]}")
     rc=$?
@@ -221,11 +227,6 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "# write $(quote_arg "$RUN_JSON")"
   exit 0
 fi
-
-require_adb
-require_node
-mkdir -p "$RUN" || die "cannot create run folder: $RUN"
-take_lock
 
 # Host clock in ms. bash >= 5 has $EPOCHREALTIME (no process start); bash 3.2 falls back to node.
 host_ms() {

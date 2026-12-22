@@ -100,7 +100,7 @@ if [ "$DRY_RUN" = 1 ]; then
   done
   echo "# 2. per device: push config, read it back (compared with $(quote_arg "$CONFIG")), delete the logs"
   for s in "${SERIAL_LIST[@]}"; do
-    printf '%s < %s\n' "$(print_cmd adb -s "$s" shell "$CMD_PUSH")" "$(quote_arg "$CONFIG")"
+    printf '%s < %s\n' "$(print_cmd adb -s "$s" exec-in "$CMD_PUSH")" "$(quote_arg "$CONFIG")"
     print_cmd adb -s "$s" exec-out "$CMD_READBACK"
     print_cmd adb -s "$s" shell "$CMD_CLEAR"
   done
@@ -149,7 +149,9 @@ die_partial() {
 }
 bytes=$(file_bytes "$CONFIG")
 for s in "${SERIAL_LIST[@]}"; do
-  out=$("$ADB" -s "$s" shell "$CMD_PUSH" <"$CONFIG" 2>&1)
+  # exec-in, not shell: a raw stdin stream whose end (EOF) always reaches the device, so "cat" ends even
+  # without adb's shell protocol v2. The read-back below verifies the result either way.
+  out=$("$ADB" -s "$s" exec-in "$CMD_PUSH" <"$CONFIG" 2>&1)
   rc=$?
   out=$(trim "$out")
   if [ "$rc" != 0 ] || [ -n "$out" ]; then
