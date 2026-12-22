@@ -29,7 +29,7 @@ node.
 ## prepare-devices.sh
 
 1. Validates `--config` like the app's parser (`ExperimentConfigParser`, debug build): a JSON object
-   with `"v":1` (without it the app silently ignores the file), hop filters as integer arrays 0..5,
+   with `"v":1` (without it the app rejects the file and uses defaults, with a `missing "v"` error on the Experiment tools screen and in logcat), hop filters as integer arrays 0..5,
    `synthetic.ratePerMin` 1..60, `durationMin` 1..120, `sessions` 1..8, `ttl` 0..15, `hop` 0..5 (not both 0),
    `ratePerMin` not too fast for `sessions` (60000 / rate >= sessions x 1000 ms), `bodies` 1..8 entries
    (`headcount` 1..255, `battery` 0..100, `healthAll` boolean), and `relayConfig` within the `RelayConfig`
