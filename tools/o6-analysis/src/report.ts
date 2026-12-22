@@ -47,12 +47,14 @@ export const DEFINITIONS: string[] = [
   't1 = first rescuer observations.csv row for the instance with event_kind FIRST_RECEPTION, SEQ_UPDATE, STALE_SEQ or RSSI_SAMPLE; hop = hop_count of that row.',
   'Run window: start = earliest t0 (no t0: earliest rescuer row), end = latest victim log line or rescuer row (relay logs only if there is neither); --start / --end override and drop instances with t0 outside the window, rescuer rows without a victim t0 and relay cycle lines outside it, and clip relay active time to it; rows of instances with t0 inside the window are kept.',
   'Censored = t0 later than end - 60 s; censored instances are excluded from AC-05 and AC-06 and listed below.',
-  'AC-05 = instances with 0 <= t1 - t0 <= 60 000 ms / eligible (t0 present, not censored); PASS if >= 85 %. Rescuer rows with seg != 0 are not used for AC-05 / AC-06 / AC-07.',
+  'AC-05 = instances with 0 <= t1 - t0 <= 60 000 ms / eligible (t0 present, not censored); PASS if >= 85 %; NOT ENOUGH DATA without any rescuer log. Rescuer rows with seg != 0 are not used for AC-05 / AC-06 / AC-07.',
+  'Log gap: the app keeps one rotated file per log, so lines older than it may be deleted. t0 may be late for the first visible instance of a session on a victim with a rotated log when that line is not on_air; t1 may be late (or a delivery unseen) for an instance with t0 before the first row of a rotated rescuer log. ' +
+    'AC-05, AC-06 and AC-07 are low confidence if such instances or minutes alone could change the result; AC-08 if its FAIL rests only on the rate of a relay with a rotated log or a log that starts inside an active interval (active time is then a lower bound).',
   'AC-06 = median and p90 (nearest rank) of t1 - t0 over eligible instances with t1 (also > 60 s); PASS if median <= 15 000 ms. ' +
     `If a victim or rescuer device has offsetUncertaintyMs > ${LOW_CONFIDENCE_UNCERTAINTY_MS}, or no clockOffsetMs or offsetUncertaintyMs, AC-06 is marked low confidence.`,
   'AC-07 = rescuer instances with hop >= 2 per minute since start; minute 0 is warm-up and the trailing partial minute is dropped; PASS if overall >= 5/min.',
-  'AC-08 = per relay (start level - end level) / active hours; active from relay_on or resume to the next relay_off (any why) or suspend. ' +
-    'Violations: relay_on or resume with bat < 20; tx after a battery sample < 15 with no suspend, relay_off or sample >= 15 in between (one per low episode). PASS if every relay <= 2.5 %/h and no violations.',
+  'AC-08 = per relay (start level - end level) / active hours; active from relay_on or resume to the next relay_off (any why) or suspend; a log that starts with relay_off or suspend is active from its first line. ' +
+    'Violations: relay_on or resume with bat < 20; tx line (on air or not) after a battery level < 15 (broadcast_log sample, relay_on or resume) with no suspend, relay_off or level >= 15 in between (one per low episode). PASS if every relay <= 2.5 %/h and no violations.',
   'AC-09a = more than one FIRST_RECEPTION / SEQ_UPDATE / STALE_SEQ row per instance per rescuer; AC-09b = more than one relay cycle line per instance per relay. PASS if no violations.',
 ];
 
@@ -152,8 +154,8 @@ function files(a: Analysis): Record<(typeof OUTPUT_FILES)[number], string> {
   return {
     'metrics.md': renderMetricsMd(a),
     'instances.csv': csv([
-      ['sid', 'seq', 'seg', 't0', 't1', 'latency_ms', 'hop', 'delivered60', 'censored'],
-      ...a.instances.map((i) => [i.sid, i.seq, i.seg, i.t0, i.t1, i.latencyMs, i.hop, i.delivered60, i.censored]),
+      ['sid', 'seq', 'seg', 't0', 't1', 'latency_ms', 'hop', 'delivered60', 'censored', 't0_may_be_late', 't1_may_be_late'],
+      ...a.instances.map((i) => [i.sid, i.seq, i.seg, i.t0, i.t1, i.latencyMs, i.hop, i.delivered60, i.censored, i.t0MayBeLate, i.t1MayBeLate]),
     ]),
     'dedup_violations.csv': csv([
       ['check', 'device', 'sid', 'seq', 'seg', 'count', 'where'],

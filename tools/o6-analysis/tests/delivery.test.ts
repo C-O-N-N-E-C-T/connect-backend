@@ -97,9 +97,9 @@ describe('censoring', () => {
     const out = fs.mkdtempSync(path.join(os.tmpdir(), 'o6-out-'));
     writeOutputs(out, a);
     const lines = fs.readFileSync(path.join(out, 'instances.csv'), 'utf8').trim().split('\n');
-    expect(lines[0]).toBe('sid,seq,seg,t0,t1,latency_ms,hop,delivered60,censored');
-    expect(lines[1]).toBe(`0a0b0c0d,1,0,${T},${T + 5000},5000,2,true,false`);
-    expect(lines[2]).toBe(`0a0b0c0d,2,0,${endMs - 30_000},,,,false,true`);
+    expect(lines[0]).toBe('sid,seq,seg,t0,t1,latency_ms,hop,delivered60,censored,t0_may_be_late,t1_may_be_late');
+    expect(lines[1]).toBe(`0a0b0c0d,1,0,${T},${T + 5000},5000,2,true,false,false,false`);
+    expect(lines[2]).toBe(`0a0b0c0d,2,0,${endMs - 30_000},,,,false,true,false,false`);
     expect(renderMetricsMd(a)).toContain('- 0a0b0c0d:2:0 t0 ');
   });
 

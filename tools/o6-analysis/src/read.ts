@@ -26,39 +26,32 @@ function readLines(absPath: string, label: string): Line[] {
 
 /**
  * Reads `<runDir>/<dir>/<rel><rotSuffix>` (older, rotated) and then `<runDir>/<dir>/<rel>`.
- * Blank lines are dropped; line numbers are 1-based per physical file. A line of the main file
- * identical to a line of the rotated file (rotation overlap) is skipped and counted in
- * `overlap`; a CSV header line (canonical or not) is never treated as overlap.
+ * Blank lines are dropped; line numbers are 1-based per physical file. The app rotates by
+ * renaming the full file, so the two files never share lines: every line is kept (a repeated
+ * line is a real repeat and must reach the AC-09 checks). `rotated` says the rotated file
+ * exists; the app keeps one, so lines older than it may have been deleted.
  */
 export function readRotated(
   runDir: string,
   dir: string,
   rel: string,
   rotSuffix: string,
-): { present: boolean; lines: Line[]; overlap: number } {
+): { present: boolean; rotated: boolean; lines: Line[] } {
   let present = false;
+  let rotated = false;
   const lines: Line[] = [];
-  let rotated = new Set<string>();
-  let overlap = 0;
   for (const name of [rel + rotSuffix, rel]) {
     const abs = path.join(runDir, dir, name);
-    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
+    if (!isFile(abs)) continue;
     present = true;
-    const own = readLines(abs, `${dir}/${name}`);
-    if (name === rel) {
-      own.forEach((l, i) => {
-        // The first line of a CSV file is its header when it does not start with a number;
-        // every physical file has one, so it is never rotation overlap.
-        const csvHeader = rel.endsWith('.csv') && i === 0 && !INT_RE.test(l.text.split(',')[0] ?? '');
-        if (!csvHeader && l.text !== OBS_HEADER && rotated.has(l.text)) overlap++;
-        else lines.push(l);
-      });
-    } else {
-      rotated = new Set(own.map((l) => l.text));
-      lines.push(...own);
-    }
+    if (name !== rel) rotated = true;
+    for (const l of readLines(abs, `${dir}/${name}`)) lines.push(l); // no spread: long logs overflow the stack
   }
-  return { present, lines, overlap };
+  return { present, rotated, lines };
+}
+
+export function isFile(abs: string): boolean {
+  return fs.existsSync(abs) && fs.statSync(abs).isFile();
 }
 
 export function parseJsonl(lines: Line[], problems: Problem[]): JsonlLine[] {
@@ -115,6 +108,11 @@ const C = {
   hop: col('hop_count'),
 };
 
+/** A first line is a header when its first cell is not an integer and it names a canonical column. */
+function isHeader(cols: string[]): boolean {
+  return !INT_RE.test(cols[0] ?? '') && cols.some((c) => OBS_NAMES.includes(c.trim()));
+}
+
 /**
  * Column layout of one file from a non-canonical header line, looked up by column name;
  * `missing` lists canonical columns the header lacks.
@@ -130,15 +128,21 @@ function layoutOf(header: string): { idx: number[]; count: number } | { missing:
  * Parses observations.csv lines. Each physical file starts with the header. A header in
  * another order is mapped by column name; a header without every canonical column makes the
  * whole file unusable (reported, file skipped); a file without a header is read in the
- * canonical order. REJECTED and unknown kinds are skipped but their wall time still counts
- * for maxWallMs (device clock).
+ * canonical order (a malformed first data row is reported as a row, not taken for a header).
+ * REJECTED and unknown kinds are skipped but their wall time still counts for min/maxWallMs
+ * (device clock).
  */
 export function parseObservations(
   lines: Line[],
   problems: Problem[],
-): { rows: RescuerRow[]; maxWallMs: number | null } {
+): { rows: RescuerRow[]; minWallMs: number | null; maxWallMs: number | null } {
   const rows: RescuerRow[] = [];
+  let minWallMs: number | null = null;
   let maxWallMs: number | null = null;
+  const seenWall = (w: number): void => {
+    minWallMs = minWallMs === null ? w : Math.min(minWallMs, w);
+    maxWallMs = maxWallMs === null ? w : Math.max(maxWallMs, w);
+  };
   let lastFile = '';
   let idx = IDENTITY;
   let count = OBS_COLUMNS;
@@ -154,7 +158,7 @@ export function parseObservations(
     if (skipFile) continue;
     if (l.text === OBS_HEADER) continue;
     const cols = l.text.split(',');
-    if (firstOfFile && !INT_RE.test(cols[0] ?? '')) {
+    if (firstOfFile && isHeader(cols)) {
       const layout = layoutOf(l.text);
       if ('missing' in layout) {
         problems.push({ file: l.file, line: l.line, problem: `CSV header lacks ${layout.missing.join(', ')}: file skipped` });
@@ -178,7 +182,7 @@ export function parseObservations(
     const wall = INT_RE.test(wallText) ? Number(wallText) : null;
     const kind = at(C.kind);
     if (!ACCEPTED.includes(kind as AcceptedKind)) {
-      if (wall !== null) maxWallMs = maxWallMs === null ? wall : Math.max(maxWallMs, wall);
+      if (wall !== null) seenWall(wall);
       continue;
     }
     const sid = sidFromHex(at(C.sid));
@@ -196,10 +200,10 @@ export function parseObservations(
       problems.push({ file: l.file, line: l.line, problem: `invalid ${bad.join(', ')}` });
       continue;
     }
-    maxWallMs = maxWallMs === null ? wall : Math.max(maxWallMs, wall);
+    seenWall(wall);
     rows.push({ dir: dirOf(l.file), tMs: wall, kind: kind as AcceptedKind, sid, seq, seg, hop, file: l.file, line: l.line });
   }
-  return { rows, maxWallMs };
+  return { rows, minWallMs, maxWallMs };
 }
 
 /** Parses `dumpsys battery` output. */

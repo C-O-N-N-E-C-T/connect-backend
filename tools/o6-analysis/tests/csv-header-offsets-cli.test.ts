@@ -1,4 +1,4 @@
-// Third review: non-canonical CSV header in both rotated files, missing offsetUncertaintyMs,
+// Non-canonical CSV header in both rotated files, missing offsetUncertaintyMs,
 // too small epoch ms on --start / --end, no repeated notes for a missing device folder.
 
 import { describe, expect, it } from 'vitest';
@@ -11,7 +11,7 @@ const SID = 0x0a0b0c0d;
 const silentIo = { out: (): void => {}, err: (): void => {} };
 
 describe('rotated observations.csv with the same non-canonical header', () => {
-  it('the main file header is not rotation overlap and its rows are read', () => {
+  it('the main file header is mapped again and its rows are read', () => {
     const names = OBS_HEADER.split(',');
     const order = [names[2]!, names[0]!, ...names.filter((_, i) => i !== 0 && i !== 2)].join(',');
     const r = (kind: string, wall: number, seq: number): string => `${kind},${wall},1,0A0B0C0D,${seq},0,-60,2,,,`;
@@ -29,7 +29,10 @@ describe('rotated observations.csv with the same non-canonical header', () => {
     const a = analyze(dir);
     expect(a.instances.filter((i) => i.t1 !== null).map((i) => i.seq)).toEqual([1, 2]);
     expect(a.problems.some((p) => p.problem.includes('file skipped'))).toBe(false);
-    expect(a.notes.some((n) => n.includes('rotation overlap'))).toBe(false);
+    expect(a.problems.filter((p) => p.problem.includes('mapped by name')).map((p) => p.file)).toEqual([
+      'D/rescuer_logs/observations.csv.prev',
+      'D/rescuer_logs/observations.csv',
+    ]);
   });
 });
 

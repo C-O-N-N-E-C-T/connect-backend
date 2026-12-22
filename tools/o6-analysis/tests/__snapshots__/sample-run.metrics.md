@@ -8,10 +8,11 @@
 - t1 = first rescuer observations.csv row for the instance with event_kind FIRST_RECEPTION, SEQ_UPDATE, STALE_SEQ or RSSI_SAMPLE; hop = hop_count of that row.
 - Run window: start = earliest t0 (no t0: earliest rescuer row), end = latest victim log line or rescuer row (relay logs only if there is neither); --start / --end override and drop instances with t0 outside the window, rescuer rows without a victim t0 and relay cycle lines outside it, and clip relay active time to it; rows of instances with t0 inside the window are kept.
 - Censored = t0 later than end - 60 s; censored instances are excluded from AC-05 and AC-06 and listed below.
-- AC-05 = instances with 0 <= t1 - t0 <= 60 000 ms / eligible (t0 present, not censored); PASS if >= 85 %. Rescuer rows with seg != 0 are not used for AC-05 / AC-06 / AC-07.
+- AC-05 = instances with 0 <= t1 - t0 <= 60 000 ms / eligible (t0 present, not censored); PASS if >= 85 %; NOT ENOUGH DATA without any rescuer log. Rescuer rows with seg != 0 are not used for AC-05 / AC-06 / AC-07.
+- Log gap: the app keeps one rotated file per log, so lines older than it may be deleted. t0 may be late for the first visible instance of a session on a victim with a rotated log when that line is not on_air; t1 may be late (or a delivery unseen) for an instance with t0 before the first row of a rotated rescuer log. AC-05, AC-06 and AC-07 are low confidence if such instances or minutes alone could change the result; AC-08 if its FAIL rests only on the rate of a relay with a rotated log or a log that starts inside an active interval (active time is then a lower bound).
 - AC-06 = median and p90 (nearest rank) of t1 - t0 over eligible instances with t1 (also > 60 s); PASS if median <= 15 000 ms. If a victim or rescuer device has offsetUncertaintyMs > 500, or no clockOffsetMs or offsetUncertaintyMs, AC-06 is marked low confidence.
 - AC-07 = rescuer instances with hop >= 2 per minute since start; minute 0 is warm-up and the trailing partial minute is dropped; PASS if overall >= 5/min.
-- AC-08 = per relay (start level - end level) / active hours; active from relay_on or resume to the next relay_off (any why) or suspend. Violations: relay_on or resume with bat < 20; tx after a battery sample < 15 with no suspend, relay_off or sample >= 15 in between (one per low episode). PASS if every relay <= 2.5 %/h and no violations.
+- AC-08 = per relay (start level - end level) / active hours; active from relay_on or resume to the next relay_off (any why) or suspend; a log that starts with relay_off or suspend is active from its first line. Violations: relay_on or resume with bat < 20; tx line (on air or not) after a battery level < 15 (broadcast_log sample, relay_on or resume) with no suspend, relay_off or level >= 15 in between (one per low episode). PASS if every relay <= 2.5 %/h and no violations.
 - AC-09a = more than one FIRST_RECEPTION / SEQ_UPDATE / STALE_SEQ row per instance per rescuer; AC-09b = more than one relay cycle line per instance per relay. PASS if no violations.
 
 ## Run window
@@ -61,16 +62,19 @@ All victim and rescuer devices have clockOffsetMs and offsetUncertaintyMs <= 500
 
 | Device | Serial | Start % | End % | Active h | %/h | Result | Notes |
 |---|---|---|---|---|---|---|---|
-| B | SAMPLE-B | 80 | 80 | 0.054 | 0.0 | PASS | active time < 0.4 h: a 1 % level step alone exceeds 2.5 %/h |
-| C | SAMPLE-C | - | - | 0.048 | - | NOT ENOUGH DATA | battery start/end level missing; active time < 0.4 h: a 1 % level step alone exceeds 2.5 %/h |
+| B | SAMPLE-B | 80 | 80 | 0.054 | 0.0 | PASS | no broadcast_log battery samples: tx after low battery is checked only against relay_on / resume levels; active time < 0.4 h: a 1 % level step alone exceeds 2.5 %/h |
+| C | SAMPLE-C | - | - | 0.048 | - | NOT ENOUGH DATA | no broadcast_log battery samples: tx after low battery is checked only against relay_on / resume levels; battery start/end level missing; active time < 0.4 h: a 1 % level step alone exceeds 2.5 %/h |
 
 No battery policy violations.
 
 ## Data notes
 
 - run.json note: Hand-made example run for README and snapshot test; not field data.
+- A/broadcast_log.jsonl: rotated file present; lines before 2027-01-11T08:59:59.700Z may have been deleted by an earlier rotation (t0 of the first instance of a session may be late)
+- D/rescuer_logs/observations.csv: rotated file present; lines before 2027-01-11T09:00:04.000Z may have been deleted by an earlier rotation (receptions of earlier instances may be missing)
 - 1 rescuer instance(s) without a victim t0 (orphans): listed in instances.csv, not eligible for AC-05/AC-06
 - 1 instance(s) delivered after more than 60 s: not delivered for AC-05, included in AC-06
+- 1 eligible instance(s) with a possible log gap (rotated logs; t0_may_be_late / t1_may_be_late in instances.csv): AC-05 / AC-06 low confidence where they alone could change the result
 
 ## Parse problems
 

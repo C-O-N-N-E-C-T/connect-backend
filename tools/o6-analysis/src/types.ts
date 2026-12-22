@@ -87,6 +87,10 @@ export interface BatSample {
 export interface RelayData {
   device: Device;
   hasLog: boolean;
+  /** relay_log.jsonl.1 exists: lines older than it may have been deleted by a later rotation. */
+  rotated: boolean;
+  /** Time of the first parsed relay_log line (rotated file first); null without lines. */
+  logStartMs: number | null;
   events: RelayEvent[];
   batSamples: BatSample[];
 }
@@ -108,6 +112,16 @@ export interface RunData {
   cliEndMs: number | null;
   /** Latest timestamp of any parsed line on any device (relay logs included). */
   lastLineMs: number | null;
+  /**
+   * Latest first-row time over rescuers whose observations.csv was rotated (.prev present);
+   * rows before it may have been deleted on that rescuer. Null if no rescuer log was rotated.
+   */
+  rescuerLogFromMs: number | null;
+  /**
+   * key(sid, seq, 0) of instances whose t0 may be late: on a victim with a rotated log, the
+   * earliest instance of each session when its first line is not on_air.
+   */
+  lateT0Keys: Set<string>;
 }
 
 /** Which bounds of the run window came from the command line. */
@@ -123,6 +137,13 @@ export interface Instance {
   hop: number | null;
   delivered60: boolean;
   censored: boolean;
+  /**
+   * Older log lines may have been deleted (the app keeps one rotated file per log):
+   * t0MayBeLate = the first victim line of the instance may be lost (true t0 earlier);
+   * t1MayBeLate = a rescuer reception may be lost (true t1 earlier, or a delivery not seen).
+   */
+  t0MayBeLate: boolean;
+  t1MayBeLate: boolean;
 }
 
 /**

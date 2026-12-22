@@ -2,7 +2,7 @@
 
 import { ac08 } from './battery.ts';
 import { ac09 } from './dedup.ts';
-import { ac05, ac06, buildInstances, perSession } from './delivery.ts';
+import { ac05, ac06, buildInstances, hasLogGap, perSession } from './delivery.ts';
 import { loadRunData, type WindowOptions } from './load.ts';
 import { loadRunJson } from './run-json.ts';
 import { ac07 } from './throughput.ts';
@@ -30,6 +30,12 @@ function instanceNotes(inst: Instance[]): string[] {
   if (orphans > 0) notes.push(`${orphans} rescuer instance(s) without a victim t0 (orphans): listed in instances.csv, not eligible for AC-05/AC-06`);
   if (negative > 0) notes.push(`${negative} instance(s) with negative latency (t1 < t0): kept in AC-06, not delivered for AC-05; check clock offsets`);
   if (late > 0) notes.push(`${late} instance(s) delivered after more than 60 s: not delivered for AC-05, included in AC-06`);
+  const gap = inst.filter((i) => i.t0 !== null && !i.censored && hasLogGap(i)).length;
+  if (gap > 0) {
+    notes.push(
+      `${gap} eligible instance(s) with a possible log gap (rotated logs; t0_may_be_late / t1_may_be_late in instances.csv): AC-05 / AC-06 low confidence where they alone could change the result`,
+    );
+  }
   return notes;
 }
 
@@ -47,10 +53,10 @@ export function analyze(runDir: string, opts: WindowOptions = {}): Analysis {
     startMs: data.startMs,
     endMs: data.endMs,
     windowSource: data.windowSource,
-    rows: [ac05(instances), ac06(instances, lowConfidence), throughput.row, battery.row, ...dedup.rows],
+    rows: [ac05(instances, data.hasRescuerLog), ac06(instances, lowConfidence), throughput.row, battery.row, ...dedup.rows],
     lowConfidence,
     instances,
-    sessions: perSession(instances),
+    sessions: perSession(instances, data.hasRescuerLog),
     throughputMinutes: throughput.minutes,
     hops: throughput.hops,
     dedup: dedup.violations,

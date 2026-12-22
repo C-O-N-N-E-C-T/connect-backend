@@ -1,5 +1,7 @@
 // AC-07: rescuer instances with hop >= 2 per minute (minute 0 is warm-up, trailing partial
-// minute dropped), plus the hop distribution of all rescuer instances.
+// minute dropped), plus the hop distribution of all rescuer instances. Minutes that end before
+// data.rescuerLogFromMs may lack deleted rescuer rows: if leaving them out changes the result,
+// AC-07 is low confidence.
 
 import { buildInstances } from './delivery.ts';
 import { median } from './stats.ts';
@@ -44,17 +46,21 @@ export function ac07(data: RunData, inst: Instance[] = buildInstances(data)): { 
   const total = minutes.reduce((a, b) => a + b, 0);
   const overall = Math.round((total * 100) / m) / 100;
   const min = minutes.reduce((a, b) => Math.min(a, b));
-  return {
-    row: {
-      ac: 'AC-07',
-      metric: `rescuer instances with hop >= ${AC07_MIN_HOP} per minute`,
-      value: `overall ${overall.toFixed(2)}/min, min ${min}, median ${median(minutes)}`,
-      num: overall,
-      threshold: `overall >= ${AC07_MIN_PER_MINUTE}/min`,
-      status: total >= AC07_MIN_PER_MINUTE * m ? 'PASS' : 'FAIL',
-      n: m,
-    },
-    minutes,
-    hops,
+  const status = total >= AC07_MIN_PER_MINUTE * m ? 'PASS' : 'FAIL';
+  // minutes[i] covers [start + (i + 1) min, start + (i + 2) min); it is complete only if it
+  // starts at or after the first row of every rotated rescuer log.
+  const from = data.rescuerLogFromMs;
+  const sure = from === null ? minutes : minutes.filter((_, i) => start + (i + 1) * MINUTE_MS >= from);
+  const sureStatus = sure.length === 0 ? null : sure.reduce((a, b) => a + b, 0) >= AC07_MIN_PER_MINUTE * sure.length ? 'PASS' : 'FAIL';
+  const row: MetricRow = {
+    ac: 'AC-07',
+    metric: `rescuer instances with hop >= ${AC07_MIN_HOP} per minute`,
+    value: `overall ${overall.toFixed(2)}/min, min ${min}, median ${median(minutes)}`,
+    num: overall,
+    threshold: `overall >= ${AC07_MIN_PER_MINUTE}/min`,
+    status,
+    n: m,
   };
+  if (sureStatus !== status) row.lowConfidence = true;
+  return { row, minutes, hops };
 }

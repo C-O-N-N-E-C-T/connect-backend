@@ -64,7 +64,7 @@ describe('input handling', () => {
     });
     const a = analyze(dir, { endMs: T + 120_000 });
     expect(a.instances).toEqual([
-      { sid: 'deadbeef', seq: 1, seg: 0, t0: T, t1: T + 2000, latencyMs: 2000, hop: 2, delivered60: true, censored: false },
+      { sid: 'deadbeef', seq: 1, seg: 0, t0: T, t1: T + 2000, latencyMs: 2000, hop: 2, delivered60: true, censored: false, t0MayBeLate: false, t1MayBeLate: false },
     ]);
   });
 

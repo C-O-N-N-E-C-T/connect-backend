@@ -1,4 +1,4 @@
-// Second review: long relay logs, CSV header mapping, BOM, rotation overlap, relay clock
+// Long relay logs, CSV header mapping, BOM, repeated rows across rotated files, relay clock
 // offsets, --strict, late deliveries with --end.
 
 import fs from 'node:fs';
@@ -95,15 +95,15 @@ describe('observations.csv header', () => {
   });
 });
 
-describe('rotation overlap', () => {
-  it('a row repeated at the top of the main file is skipped, not an AC-09a duplicate', () => {
+describe('rotated files', () => {
+  it('the app rotates by rename, so a row repeated in .prev and the main file is a real AC-09a duplicate', () => {
     const r1 = { t: T + 2000, sid: '0A0B0C0D', seq: 1, hop: 2 };
     const r2 = { t: T + 3000, kind: 'SEQ_UPDATE', sid: '0A0B0C0D', seq: 2, hop: 2 };
     const dir = rescuerRun(csv([r1, r2]), { 'D/rescuer_logs/observations.csv.prev': csv([r1]) });
     const a = analyze(dir, { endMs: T + 120_000 });
-    expect(row(a, 'AC-09a')).toMatchObject({ status: 'PASS', num: 0 });
+    expect(row(a, 'AC-09a')).toMatchObject({ status: 'FAIL', num: 1 });
+    expect(a.dedup[0]).toMatchObject({ count: 2, where: 'D/rescuer_logs/observations.csv.prev:2 D/rescuer_logs/observations.csv:2' });
     expect(a.problems).toEqual([]);
-    expect(a.notes).toContain('D/rescuer_logs/observations.csv: 1 line(s) identical to a line of the rotated file skipped (rotation overlap)');
   });
 
   it('a real second reception (other wall time) is still a violation', () => {

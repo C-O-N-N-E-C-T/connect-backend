@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { key, sidFromJson } from './ids.ts';
-import { parseBatteryLevel, parseJsonl, parseObservations, readRotated } from './read.ts';
+import { isFile, parseBatteryLevel, parseJsonl, parseObservations, readRotated } from './read.ts';
 import type { BatSample, Device, Emit, JsonlLine, Problem, RelayData, RelayEvent, RescuerRow, RunData, RunInfo, WindowSource } from './types.ts';
 
 export interface WindowOptions {
@@ -45,25 +45,51 @@ function numOf(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
 
-function overlapNote(dir: string, rel: string, n: number): string {
-  return `${dir}/${rel}: ${n} line(s) identical to a line of the rotated file skipped (rotation overlap)`;
+const iso = (ms: number): string => new Date(ms).toISOString();
+
+function rotatedNote(dir: string, rel: string, fromMs: number | null, effect: string): string {
+  const from = fromMs === null ? '' : ` before ${iso(fromMs)}`;
+  return `${dir}/${rel}: rotated file present; lines${from} may have been deleted by an earlier rotation (${effect})`;
 }
 
 /** Reads a jsonl log (rotated `.1` first) and returns its lines with corrected ts. */
-function readJsonl(runDir: string, dev: Device, rel: string, acc: Acc, core: boolean): { present: boolean; lines: JsonlLine[] } {
-  const { present, lines, overlap } = readRotated(runDir, dev.dir, rel, '.1');
-  if (overlap > 0) acc.notes.push(overlapNote(dev.dir, rel, overlap));
+function readJsonl(
+  runDir: string,
+  dev: Device,
+  rel: string,
+  acc: Acc,
+  core: boolean,
+): { present: boolean; rotated: boolean; lines: JsonlLine[] } {
+  const { present, rotated, lines } = readRotated(runDir, dev.dir, rel, '.1');
   const offset = dev.clockOffsetMs ?? 0;
   const parsed = parseJsonl(lines, acc.problems).map((l) => ({ ...l, tsMs: l.tsMs - offset }));
   for (const l of parsed) acc.seen(l.tsMs, core);
-  return { present, lines: parsed };
+  return { present, rotated, lines: parsed };
 }
 
-function loadVictim(runDir: string, dev: Device, acc: Acc, emits: Emit[]): boolean {
+function minOfLines(lines: JsonlLine[]): number | null {
+  return lines.reduce<number | null>((m, l) => (m === null ? l.tsMs : Math.min(m, l.tsMs)), null);
+}
+
+/**
+ * On a victim whose log was rotated, the first visible instance of each session may have
+ * started in a deleted file: its t0 may be late unless its first line is on_air.
+ */
+function lateT0(logEmits: Emit[], out: Set<string>): void {
+  const first = new Map<string, Emit>();
+  for (const e of logEmits) {
+    const f = first.get(e.sid);
+    if (f === undefined || e.tMs < f.tMs) first.set(e.sid, e);
+  }
+  for (const e of first.values()) if (e.ev !== 'on_air') out.add(key(e.sid, e.seq, 0));
+}
+
+function loadVictim(runDir: string, dev: Device, acc: Acc, emits: Emit[], lateT0Keys: Set<string>): boolean {
   let present = false;
   for (const rel of ['broadcast_log.jsonl', 'synthetic_log.jsonl']) {
     const log = readJsonl(runDir, dev, rel, acc, true);
     present ||= log.present;
+    const logEmits: Emit[] = [];
     for (const l of log.lines) {
       if (!EMIT_EVENTS.has(l.ev)) continue;
       const sid = sidFromJson(l.obj.sid);
@@ -72,8 +98,13 @@ function loadVictim(runDir: string, dev: Device, acc: Acc, emits: Emit[]): boole
         acc.problems.push({ file: l.file, line: l.line, problem: `missing or invalid sid/seq on ${l.ev}` });
         continue;
       }
-      emits.push({ dir: dev.dir, sid, seq, tMs: l.tsMs, ev: l.ev, file: l.file, line: l.line });
+      logEmits.push({ dir: dev.dir, sid, seq, tMs: l.tsMs, ev: l.ev, file: l.file, line: l.line });
     }
+    if (log.rotated) {
+      acc.notes.push(rotatedNote(dev.dir, rel, minOfLines(log.lines), 't0 of the first instance of a session may be late'));
+      lateT0(logEmits, lateT0Keys);
+    }
+    for (const e of logEmits) emits.push(e); // no spread: long logs overflow the stack
   }
   if (!present) acc.fileMissing(`${dev.dir} (victim): no broadcast_log.jsonl or synthetic_log.jsonl`);
   return present;
@@ -106,20 +137,25 @@ function loadRelay(runDir: string, dev: Device, acc: Acc): RelayData {
     if (e) events.push(e);
   }
   if (!log.present) acc.fileMissing(`${dev.dir} (relay): no relay_log.jsonl`);
+  const logStartMs = minOfLines(log.lines);
+  if (log.rotated) acc.notes.push(rotatedNote(dev.dir, 'relay_log.jsonl', logStartMs, 'AC-08 active time may be understated, AC-09b may miss repeats'));
   const batSamples: BatSample[] = [];
   for (const l of readJsonl(runDir, dev, 'broadcast_log.jsonl', acc, false).lines) {
     const bat = numOf(l.obj.bat);
     if (bat !== undefined) batSamples.push({ tMs: l.tsMs, bat, file: l.file, line: l.line });
   }
-  return { device: dev, hasLog: log.present, events, batSamples };
+  return { device: dev, hasLog: log.present, rotated: log.rotated, logStartMs, events, batSamples };
 }
 
-function loadRescuer(runDir: string, dev: Device, acc: Acc, out: RescuerRow[]): boolean {
-  const { present, lines, overlap } = readRotated(runDir, dev.dir, 'rescuer_logs/observations.csv', '.prev');
-  if (overlap > 0) acc.notes.push(overlapNote(dev.dir, 'rescuer_logs/observations.csv', overlap));
+/** Returns whether the log exists and, if it was rotated, its first row time (else null). */
+function loadRescuer(runDir: string, dev: Device, acc: Acc, out: RescuerRow[]): { present: boolean; rotatedFromMs: number | null } {
+  const rel = 'rescuer_logs/observations.csv';
+  const { present, rotated, lines } = readRotated(runDir, dev.dir, rel, '.prev');
   const offset = dev.clockOffsetMs ?? 0;
-  const { rows, maxWallMs } = parseObservations(lines, acc.problems);
+  const { rows, minWallMs, maxWallMs } = parseObservations(lines, acc.problems);
   if (maxWallMs !== null) acc.seen(maxWallMs - offset, true);
+  const fromMs = minWallMs === null ? null : minWallMs - offset;
+  if (rotated) acc.notes.push(rotatedNote(dev.dir, rel, fromMs, 'receptions of earlier instances may be missing'));
   let segRows = 0;
   for (const r of rows) {
     if (r.seg !== 0) segRows++;
@@ -129,14 +165,14 @@ function loadRescuer(runDir: string, dev: Device, acc: Acc, out: RescuerRow[]): 
   if (segRows > 0) {
     acc.notes.push(`${dev.dir} (rescuer): ${segRows} row(s) with seg_idx != 0 (baseline segTotal = 1): excluded from AC-05/AC-06/AC-07, kept for AC-09a`);
   }
-  return present;
+  return { present, rotatedFromMs: rotated ? fromMs : null };
 }
 
 /** run.json battery level first, battery_start.txt / battery_end.txt as fallback. */
 function withBatteryFallback(runDir: string, dev: Device): Device {
   const read = (name: string): { level: number | null; usbPowered: boolean | null } => {
     const abs = path.join(runDir, dev.dir, name);
-    return fs.existsSync(abs) ? parseBatteryLevel(fs.readFileSync(abs, 'utf8')) : { level: null, usbPowered: null };
+    return isFile(abs) ? parseBatteryLevel(fs.readFileSync(abs, 'utf8')) : { level: null, usbPowered: null };
   };
   const out = { ...dev };
   if (out.batteryStart === null) {
@@ -163,6 +199,8 @@ export function loadRunData(runDir: string, info: RunInfo, opts: WindowOptions =
   const relays: RelayData[] = [];
   let hasVictimLog = false;
   let hasRescuerLog = false;
+  let rescuerLogFromMs: number | null = null;
+  const lateT0Keys = new Set<string>();
   const devices = info.devices.map((d) => withBatteryFallback(runDir, d));
 
   for (const dev of devices) {
@@ -177,8 +215,12 @@ export function loadRunData(runDir: string, info: RunInfo, opts: WindowOptions =
     } else if (dev.offsetUncertaintyMs === null && dev.role !== 'relay') {
       acc.notes.push(`${dev.dir}: offsetUncertaintyMs missing (AC-06 low confidence)`);
     }
-    if (dev.role === 'victim') hasVictimLog = loadVictim(runDir, dev, acc, emits) || hasVictimLog;
-    else if (dev.role === 'rescuer') hasRescuerLog = loadRescuer(runDir, dev, acc, rescuerRows) || hasRescuerLog;
+    if (dev.role === 'victim') hasVictimLog = loadVictim(runDir, dev, acc, emits, lateT0Keys) || hasVictimLog;
+    else if (dev.role === 'rescuer') {
+      const r = loadRescuer(runDir, dev, acc, rescuerRows);
+      hasRescuerLog ||= r.present;
+      if (r.rotatedFromMs !== null) rescuerLogFromMs = Math.max(rescuerLogFromMs ?? -Infinity, r.rotatedFromMs);
+    }
     else {
       relays.push(loadRelay(runDir, dev, acc));
       if (dev.usbPowered) acc.notes.push(`${dev.dir} (relay): USB powered at a battery reading; AC-08 drain may be understated`);
@@ -206,6 +248,8 @@ export function loadRunData(runDir: string, info: RunInfo, opts: WindowOptions =
     cliStartMs: opts.startMs ?? null,
     cliEndMs: opts.endMs ?? null,
     lastLineMs: acc.maxT,
+    rescuerLogFromMs,
+    lateT0Keys,
   };
 }
 
