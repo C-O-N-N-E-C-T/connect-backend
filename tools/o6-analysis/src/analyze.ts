@@ -10,9 +10,15 @@ import type { Analysis, Device, Instance } from './types.ts';
 
 export const LOW_CONFIDENCE_UNCERTAINTY_MS = 500;
 
+/**
+ * Only victim and rescuer clocks enter t1 - t0; relay offsets do not affect AC-06. A missing
+ * offsetUncertaintyMs is treated like a missing clockOffsetMs: the offset quality is unknown.
+ */
 export function isLowConfidence(devices: Device[]): boolean {
   return devices.some(
-    (d) => d.clockOffsetMs === null || (d.offsetUncertaintyMs !== null && d.offsetUncertaintyMs > LOW_CONFIDENCE_UNCERTAINTY_MS),
+    (d) =>
+      d.role !== 'relay' &&
+      (d.clockOffsetMs === null || d.offsetUncertaintyMs === null || d.offsetUncertaintyMs > LOW_CONFIDENCE_UNCERTAINTY_MS),
   );
 }
 
@@ -33,7 +39,7 @@ export function analyze(runDir: string, opts: WindowOptions = {}): Analysis {
   const devices = data.info.devices;
   const lowConfidence = isLowConfidence(devices);
   const instances = buildInstances(data);
-  const throughput = ac07(data);
+  const throughput = ac07(data, instances);
   const battery = ac08(data);
   const dedup = ac09(data);
   return {

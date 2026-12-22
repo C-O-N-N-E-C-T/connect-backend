@@ -17,7 +17,8 @@ function readLines(absPath: string, label: string): Line[] {
   fs.readFileSync(absPath, 'utf8')
     .split('\n')
     .forEach((raw, i) => {
-      const text = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+      let text = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+      if (i === 0 && text.startsWith('\uFEFF')) text = text.slice(1); // UTF-8 BOM
       if (text.trim() !== '') out.push({ file: label, line: i + 1, text });
     });
   return out;
@@ -25,23 +26,39 @@ function readLines(absPath: string, label: string): Line[] {
 
 /**
  * Reads `<runDir>/<dir>/<rel><rotSuffix>` (older, rotated) and then `<runDir>/<dir>/<rel>`.
- * Blank lines are dropped; line numbers are 1-based per physical file.
+ * Blank lines are dropped; line numbers are 1-based per physical file. A line of the main file
+ * identical to a line of the rotated file (rotation overlap) is skipped and counted in
+ * `overlap`; a CSV header line (canonical or not) is never treated as overlap.
  */
 export function readRotated(
   runDir: string,
   dir: string,
   rel: string,
   rotSuffix: string,
-): { present: boolean; lines: Line[] } {
+): { present: boolean; lines: Line[]; overlap: number } {
   let present = false;
   const lines: Line[] = [];
+  let rotated = new Set<string>();
+  let overlap = 0;
   for (const name of [rel + rotSuffix, rel]) {
     const abs = path.join(runDir, dir, name);
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
     present = true;
-    lines.push(...readLines(abs, `${dir}/${name}`));
+    const own = readLines(abs, `${dir}/${name}`);
+    if (name === rel) {
+      own.forEach((l, i) => {
+        // The first line of a CSV file is its header when it does not start with a number;
+        // every physical file has one, so it is never rotation overlap.
+        const csvHeader = rel.endsWith('.csv') && i === 0 && !INT_RE.test(l.text.split(',')[0] ?? '');
+        if (!csvHeader && l.text !== OBS_HEADER && rotated.has(l.text)) overlap++;
+        else lines.push(l);
+      });
+    } else {
+      rotated = new Set(own.map((l) => l.text));
+      lines.push(...own);
+    }
   }
-  return { present, lines };
+  return { present, lines, overlap };
 }
 
 export function parseJsonl(lines: Line[], problems: Problem[]): JsonlLine[] {
@@ -86,10 +103,35 @@ function dirOf(label: string): string {
   return i < 0 ? '' : label.slice(0, i);
 }
 
+const OBS_NAMES = OBS_HEADER.split(',');
+const IDENTITY = OBS_NAMES.map((_, i) => i);
+const col = (name: string): number => OBS_NAMES.indexOf(name);
+const C = {
+  wall: col('wall_time_ms'),
+  kind: col('event_kind'),
+  sid: col('session_id_hex'),
+  seq: col('seq_num'),
+  seg: col('seg_idx'),
+  hop: col('hop_count'),
+};
+
 /**
- * Parses observations.csv lines. Each physical file starts with the header; a different
- * first line is reported and the canonical column order is assumed. REJECTED and unknown
- * kinds are skipped but their wall time still counts for maxWallMs (device clock).
+ * Column layout of one file from a non-canonical header line, looked up by column name;
+ * `missing` lists canonical columns the header lacks.
+ */
+function layoutOf(header: string): { idx: number[]; count: number } | { missing: string[] } {
+  const names = header.split(',').map((n) => n.trim());
+  const idx = OBS_NAMES.map((n) => names.indexOf(n));
+  const missing = OBS_NAMES.filter((_, i) => idx[i]! < 0);
+  return missing.length > 0 ? { missing } : { idx, count: names.length };
+}
+
+/**
+ * Parses observations.csv lines. Each physical file starts with the header. A header in
+ * another order is mapped by column name; a header without every canonical column makes the
+ * whole file unusable (reported, file skipped); a file without a header is read in the
+ * canonical order. REJECTED and unknown kinds are skipped but their wall time still counts
+ * for maxWallMs (device clock).
  */
 export function parseObservations(
   lines: Line[],
@@ -98,32 +140,51 @@ export function parseObservations(
   const rows: RescuerRow[] = [];
   let maxWallMs: number | null = null;
   let lastFile = '';
+  let idx = IDENTITY;
+  let count = OBS_COLUMNS;
+  let skipFile = false;
   for (const l of lines) {
     const firstOfFile = l.file !== lastFile;
     lastFile = l.file;
+    if (firstOfFile) {
+      idx = IDENTITY;
+      count = OBS_COLUMNS;
+      skipFile = false;
+    }
+    if (skipFile) continue;
     if (l.text === OBS_HEADER) continue;
     const cols = l.text.split(',');
     if (firstOfFile && !INT_RE.test(cols[0] ?? '')) {
-      problems.push({ file: l.file, line: l.line, problem: 'unexpected CSV header (canonical columns assumed)' });
+      const layout = layoutOf(l.text);
+      if ('missing' in layout) {
+        problems.push({ file: l.file, line: l.line, problem: `CSV header lacks ${layout.missing.join(', ')}: file skipped` });
+        skipFile = true;
+      } else {
+        problems.push({ file: l.file, line: l.line, problem: 'CSV header differs from the canonical one: columns mapped by name' });
+        idx = layout.idx;
+        count = layout.count;
+      }
       continue;
     }
     if (firstOfFile) {
       problems.push({ file: l.file, line: l.line, problem: 'missing CSV header (canonical columns assumed)' });
     }
-    if (cols.length !== OBS_COLUMNS) {
-      problems.push({ file: l.file, line: l.line, problem: `expected ${OBS_COLUMNS} columns, got ${cols.length}` });
+    if (cols.length !== count) {
+      problems.push({ file: l.file, line: l.line, problem: `expected ${count} columns, got ${cols.length}` });
       continue;
     }
-    const wall = INT_RE.test(cols[0]!) ? Number(cols[0]) : null;
-    const kind = cols[2]!;
+    const at = (c: number): string => cols[idx[c]!]!;
+    const wallText = at(C.wall);
+    const wall = INT_RE.test(wallText) ? Number(wallText) : null;
+    const kind = at(C.kind);
     if (!ACCEPTED.includes(kind as AcceptedKind)) {
       if (wall !== null) maxWallMs = maxWallMs === null ? wall : Math.max(maxWallMs, wall);
       continue;
     }
-    const sid = sidFromHex(cols[3]!);
-    const seq = nonNegInt(cols[4]);
-    const seg = nonNegInt(cols[5]);
-    const hop = nonNegInt(cols[7]);
+    const sid = sidFromHex(at(C.sid));
+    const seq = nonNegInt(at(C.seq));
+    const seg = nonNegInt(at(C.seg));
+    const hop = nonNegInt(at(C.hop));
     const bad = [
       wall === null ? 'wall_time_ms' : '',
       sid === null ? 'session_id_hex' : '',

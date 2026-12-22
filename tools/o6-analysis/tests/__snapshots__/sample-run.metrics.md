@@ -6,10 +6,10 @@
 - Instance = (sid, seq, seg); sid as 8-digit lowercase hex; victim and synthetic logs have no seg, so seg = 0.
 - t0 = first victim on_air / update / resumed line for (sid, seq) in broadcast_log or synthetic_log (role victim only).
 - t1 = first rescuer observations.csv row for the instance with event_kind FIRST_RECEPTION, SEQ_UPDATE, STALE_SEQ or RSSI_SAMPLE; hop = hop_count of that row.
-- Run window: start = earliest t0 (no t0: earliest rescuer row), end = latest victim log line or rescuer row (relay logs only if there is neither); --start / --end override and drop instances with t0 outside the window, rescuer rows and relay cycle lines outside it, and clip relay active time to it.
+- Run window: start = earliest t0 (no t0: earliest rescuer row), end = latest victim log line or rescuer row (relay logs only if there is neither); --start / --end override and drop instances with t0 outside the window, rescuer rows without a victim t0 and relay cycle lines outside it, and clip relay active time to it; rows of instances with t0 inside the window are kept.
 - Censored = t0 later than end - 60 s; censored instances are excluded from AC-05 and AC-06 and listed below.
 - AC-05 = instances with 0 <= t1 - t0 <= 60 000 ms / eligible (t0 present, not censored); PASS if >= 85 %. Rescuer rows with seg != 0 are not used for AC-05 / AC-06 / AC-07.
-- AC-06 = median and p90 (nearest rank) of t1 - t0 over eligible instances with t1 (also > 60 s); PASS if median <= 15 000 ms. If any device has offsetUncertaintyMs > 500 or no clockOffsetMs, AC-06 is marked low confidence.
+- AC-06 = median and p90 (nearest rank) of t1 - t0 over eligible instances with t1 (also > 60 s); PASS if median <= 15 000 ms. If a victim or rescuer device has offsetUncertaintyMs > 500, or no clockOffsetMs or offsetUncertaintyMs, AC-06 is marked low confidence.
 - AC-07 = rescuer instances with hop >= 2 per minute since start; minute 0 is warm-up and the trailing partial minute is dropped; PASS if overall >= 5/min.
 - AC-08 = per relay (start level - end level) / active hours; active from relay_on or resume to the next relay_off (any why) or suspend. Violations: relay_on or resume with bat < 20; tx after a battery sample < 15 with no suspend, relay_off or sample >= 15 in between (one per low episode). PASS if every relay <= 2.5 %/h and no violations.
 - AC-09a = more than one FIRST_RECEPTION / SEQ_UPDATE / STALE_SEQ row per instance per rescuer; AC-09b = more than one relay cycle line per instance per relay. PASS if no violations.
@@ -43,7 +43,7 @@ AC-07 per minute (minutes 1..2): 1, 3
 | C | relay | SAMPLE-C | 200 | 40 |
 | D | rescuer | SAMPLE-D | -800 | 25 |
 
-All devices have clockOffsetMs and offsetUncertaintyMs <= 500.
+All victim and rescuer devices have clockOffsetMs and offsetUncertaintyMs <= 500 (relay offsets do not affect AC-06).
 
 ## Per session
 

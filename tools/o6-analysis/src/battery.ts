@@ -108,7 +108,8 @@ function deviceRow(r: RelayData, endMs: number | null, startMs: number | null, c
   if (r.hasLog && endMs !== null) {
     const intervals = activeIntervals(events, endMs, lo);
     if (clipped && intervals.length > 0) {
-      const full = activeIntervals(events, Math.max(endMs, ...events.map((e) => e.tMs)));
+      // reduce, not Math.max(...spread): a long relay log overflows the call stack.
+      const full = activeIntervals(events, events.reduce((m, e) => Math.max(m, e.tMs), endMs));
       const sum = (xs: [number, number][]): number => xs.reduce((s, [a, b]) => s + (b - a), 0);
       if (sum(full) > sum(intervals)) notes.push('active time clipped to --start / --end; battery levels cover the whole collection');
     }

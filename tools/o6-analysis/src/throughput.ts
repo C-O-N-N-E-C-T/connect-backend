@@ -27,8 +27,7 @@ function nedRow(value: string): MetricRow {
   };
 }
 
-export function ac07(data: RunData): { row: MetricRow; minutes: number[]; hops: HopRow[] } {
-  const inst = buildInstances(data);
+export function ac07(data: RunData, inst: Instance[] = buildInstances(data)): { row: MetricRow; minutes: number[]; hops: HopRow[] } {
   const hops = hopRows(inst);
   if (!data.hasRescuerLog) return { row: nedRow('no rescuer log'), minutes: [], hops };
   if (data.startMs === null || data.endMs === null) return { row: nedRow('no run window'), minutes: [], hops };

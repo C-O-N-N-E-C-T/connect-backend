@@ -24,6 +24,13 @@ class Acc {
   /** Latest timestamp of a victim log line or rescuer row: the derived run end. */
   maxCore: number | null = null;
 
+  /** Set while loading a device whose folder is missing: its file notes would repeat that note. */
+  folderMissing = false;
+
+  fileMissing(note: string): void {
+    if (!this.folderMissing) this.notes.push(note);
+  }
+
   seen(t: number, core: boolean): void {
     this.maxT = this.maxT === null ? t : Math.max(this.maxT, t);
     if (core) this.maxCore = this.maxCore === null ? t : Math.max(this.maxCore, t);
@@ -38,9 +45,14 @@ function numOf(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
 
+function overlapNote(dir: string, rel: string, n: number): string {
+  return `${dir}/${rel}: ${n} line(s) identical to a line of the rotated file skipped (rotation overlap)`;
+}
+
 /** Reads a jsonl log (rotated `.1` first) and returns its lines with corrected ts. */
 function readJsonl(runDir: string, dev: Device, rel: string, acc: Acc, core: boolean): { present: boolean; lines: JsonlLine[] } {
-  const { present, lines } = readRotated(runDir, dev.dir, rel, '.1');
+  const { present, lines, overlap } = readRotated(runDir, dev.dir, rel, '.1');
+  if (overlap > 0) acc.notes.push(overlapNote(dev.dir, rel, overlap));
   const offset = dev.clockOffsetMs ?? 0;
   const parsed = parseJsonl(lines, acc.problems).map((l) => ({ ...l, tsMs: l.tsMs - offset }));
   for (const l of parsed) acc.seen(l.tsMs, core);
@@ -63,7 +75,7 @@ function loadVictim(runDir: string, dev: Device, acc: Acc, emits: Emit[]): boole
       emits.push({ dir: dev.dir, sid, seq, tMs: l.tsMs, ev: l.ev, file: l.file, line: l.line });
     }
   }
-  if (!present) acc.notes.push(`${dev.dir} (victim): no broadcast_log.jsonl or synthetic_log.jsonl`);
+  if (!present) acc.fileMissing(`${dev.dir} (victim): no broadcast_log.jsonl or synthetic_log.jsonl`);
   return present;
 }
 
@@ -93,7 +105,7 @@ function loadRelay(runDir: string, dev: Device, acc: Acc): RelayData {
     const e = toRelayEvent(l, acc);
     if (e) events.push(e);
   }
-  if (!log.present) acc.notes.push(`${dev.dir} (relay): no relay_log.jsonl`);
+  if (!log.present) acc.fileMissing(`${dev.dir} (relay): no relay_log.jsonl`);
   const batSamples: BatSample[] = [];
   for (const l of readJsonl(runDir, dev, 'broadcast_log.jsonl', acc, false).lines) {
     const bat = numOf(l.obj.bat);
@@ -103,7 +115,8 @@ function loadRelay(runDir: string, dev: Device, acc: Acc): RelayData {
 }
 
 function loadRescuer(runDir: string, dev: Device, acc: Acc, out: RescuerRow[]): boolean {
-  const { present, lines } = readRotated(runDir, dev.dir, 'rescuer_logs/observations.csv', '.prev');
+  const { present, lines, overlap } = readRotated(runDir, dev.dir, 'rescuer_logs/observations.csv', '.prev');
+  if (overlap > 0) acc.notes.push(overlapNote(dev.dir, 'rescuer_logs/observations.csv', overlap));
   const offset = dev.clockOffsetMs ?? 0;
   const { rows, maxWallMs } = parseObservations(lines, acc.problems);
   if (maxWallMs !== null) acc.seen(maxWallMs - offset, true);
@@ -112,7 +125,7 @@ function loadRescuer(runDir: string, dev: Device, acc: Acc, out: RescuerRow[]): 
     if (r.seg !== 0) segRows++;
     out.push({ ...r, dir: dev.dir, tMs: r.tMs - offset });
   }
-  if (!present) acc.notes.push(`${dev.dir} (rescuer): no rescuer_logs/observations.csv`);
+  if (!present) acc.fileMissing(`${dev.dir} (rescuer): no rescuer_logs/observations.csv`);
   if (segRows > 0) {
     acc.notes.push(`${dev.dir} (rescuer): ${segRows} row(s) with seg_idx != 0 (baseline segTotal = 1): excluded from AC-05/AC-06/AC-07, kept for AC-09a`);
   }
@@ -153,9 +166,16 @@ export function loadRunData(runDir: string, info: RunInfo, opts: WindowOptions =
   const devices = info.devices.map((d) => withBatteryFallback(runDir, d));
 
   for (const dev of devices) {
-    if (!fs.existsSync(path.join(runDir, dev.dir))) acc.notes.push(`${dev.dir} (${dev.role}): device folder missing`);
+    acc.folderMissing = !fs.existsSync(path.join(runDir, dev.dir));
+    if (acc.folderMissing) acc.notes.push(`${dev.dir} (${dev.role}): device folder missing`);
     if (dev.clockOffsetMs === null) {
-      acc.notes.push(`${dev.dir}: clockOffsetMs missing, 0 used (AC-06 low confidence)`);
+      acc.notes.push(
+        dev.role === 'relay'
+          ? `${dev.dir}: clockOffsetMs missing, 0 used (relay times uncorrected)`
+          : `${dev.dir}: clockOffsetMs missing, 0 used (AC-06 low confidence)`,
+      );
+    } else if (dev.offsetUncertaintyMs === null && dev.role !== 'relay') {
+      acc.notes.push(`${dev.dir}: offsetUncertaintyMs missing (AC-06 low confidence)`);
     }
     if (dev.role === 'victim') hasVictimLog = loadVictim(runDir, dev, acc, emits) || hasVictimLog;
     else if (dev.role === 'rescuer') hasRescuerLog = loadRescuer(runDir, dev, acc, rescuerRows) || hasRescuerLog;
@@ -191,7 +211,9 @@ export function loadRunData(runDir: string, info: RunInfo, opts: WindowOptions =
 
 /**
  * --start / --end: instances whose t0 (first emit) lies outside the window are dropped with
- * their rescuer rows; remaining rescuer rows outside the window are dropped too.
+ * their rescuer rows. Rows of instances with t0 inside the window are kept whatever their
+ * time, so a delivery after --end still gives a t1 (AC-06 is not biased low); other rescuer
+ * rows (no victim t0) outside the window are dropped.
  * Without --start / --end nothing is removed.
  */
 function restrictToWindow(
@@ -210,9 +232,13 @@ function restrictToWindow(
     if (prev === undefined || e.tMs < prev) t0.set(k, e.tMs);
   }
   const outside = new Set([...t0].filter(([, t]) => t < lo || t > hi).map(([k]) => k));
-  const keptRows = rescuerRows.filter((r) => !outside.has(key(r.sid, r.seq, 0)) && r.tMs >= lo && r.tMs <= hi);
+  const keptRows = rescuerRows.filter((r) => {
+    const k = key(r.sid, r.seq, 0);
+    if (outside.has(k)) return false;
+    return t0.has(k) || (r.tMs >= lo && r.tMs <= hi);
+  });
   if (outside.size > 0) notes.push(`${outside.size} instance(s) with t0 outside --start / --end excluded`);
   const droppedRows = rescuerRows.length - keptRows.length;
-  if (droppedRows > 0) notes.push(`${droppedRows} rescuer row(s) outside --start / --end or of excluded instances ignored`);
+  if (droppedRows > 0) notes.push(`${droppedRows} rescuer row(s) of excluded instances or without a victim t0 outside --start / --end ignored`);
   return { emits: emits.filter((e) => !outside.has(key(e.sid, e.seq, 0))), rescuerRows: keptRows };
 }

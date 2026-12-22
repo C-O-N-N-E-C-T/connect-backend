@@ -14,13 +14,15 @@ const row = (a: Analysis, ac: string): MetricRow => a.rows.find((r) => r.ac === 
 const silentIo = { out: (): void => {}, err: (): void => {} };
 
 describe('--start / --end restrict the data', () => {
-  it('instances with t0 before --start are not eligible; t1 after --end is not delivered', () => {
+  it('instances with t0 before --start are not eligible; t1 after --end keeps its t1 but is not delivered', () => {
     // t0 = T, T+1 s, T+2 s, T+3 s; latencies 1 s, 1 s, 1 s, 90 s
     const { dir } = deliveryRun([1000, 1000, 1000, 90_000]);
     const a = analyze(dir, { startMs: T + 1000, endMs: T + 3000 + 70_000 });
     expect(a.instances.map((i) => i.seq)).toEqual([2, 3, 4]);
-    expect(a.instances.find((i) => i.seq === 4)).toMatchObject({ t1: null, delivered60: false });
+    // t1 after --end is kept so AC-06 sees the 90 s latency instead of dropping it
+    expect(a.instances.find((i) => i.seq === 4)).toMatchObject({ t1: T + 3000 + 90_000, latencyMs: 90_000, delivered60: false });
     expect(row(a, 'AC-05')).toMatchObject({ n: 3, value: '66.7 % (2/3)' });
+    expect(row(a, 'AC-06')).toMatchObject({ n: 3, value: 'median 1000 ms, p90 90000 ms' });
     expect(a.windowSource).toBe('cli');
     expect(a.notes).toContain('1 instance(s) with t0 outside --start / --end excluded');
   });
